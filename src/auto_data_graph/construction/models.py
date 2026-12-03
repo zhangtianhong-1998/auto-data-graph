@@ -140,7 +140,7 @@ class ColumnEndpoint(ColumnReference):
 
 
 class EntityDefinition(StrictModel):
-    type: str = Field(min_length=1, max_length=100)
+    type: str = Field(min_length=1, max_length=160)
     display_name: str = Field(default="", max_length=160,
         description='Concise human-readable display name in the user goal language (e.g. Chinese business name like "指标" or "客户群").')
     description: str = Field(default="", max_length=4000)
@@ -156,10 +156,10 @@ class EntityDefinition(StrictModel):
                     'quoted semantic roles to an exact issued reference; contrary/local numbering remains separate.')
     identity_context_keys: list[str] = Field(default_factory=list, max_length=32,
         description='For scoped identities, the subset of key_names within which the rest of the key is unique. Include these parts in mapping keys and relation endpoint keys.')
-    mappings: list[EntityMapping | MetadataColumnMapping] = Field(min_length=1, max_length=128)
+    mappings: list[EntityMapping | MetadataColumnMapping] = Field(min_length=1, max_length=2048)
     display_mode: Literal['auto', 'identity', 'relations'] = Field(default='auto',
         description='For objects without a source label: derive from visible relations or the complete identity. Explicit source labels always take precedence.')
-    surface_names: list[str] = Field(default_factory=list, max_length=32,
+    surface_names: list[str] = Field(default_factory=list, max_length=64,
         description='Optional natural-language type names or synonyms (e.g. localized terms) used by retrieval and drill-down matching.')
 
     @model_serializer(mode='wrap')
@@ -274,12 +274,12 @@ class RelationMapping(SourceMapping):
 
 
 class RelationDefinition(StrictModel):
-    type: str = Field(min_length=1, max_length=100)
+    type: str = Field(min_length=1, max_length=160)
     display_name: str = Field(default="", max_length=160,
         description='Concise human-readable relation name in the user goal language (e.g. "上级包含" or "按客户群切片").')
     description: str = Field(default="", max_length=4000)
-    source_type: str = Field(min_length=1, max_length=100)
-    target_type: str = Field(min_length=1, max_length=100)
+    source_type: str = Field(min_length=1, max_length=160)
+    target_type: str = Field(min_length=1, max_length=160)
     hierarchy_orientation: Literal['parent_to_child', 'child_to_parent', 'none'] | None = Field(
         default=None,
         description='Direction of a documented parent/child relationship relative to source_type and target_type. '
@@ -292,7 +292,7 @@ class RelationDefinition(StrictModel):
                     'association (general link), or auto.')
     allow_self_links: bool = False
     acyclic: bool = False
-    mappings: list[RelationMapping] = Field(min_length=1, max_length=128)
+    mappings: list[RelationMapping] = Field(min_length=1, max_length=2048)
 
     @model_serializer(mode='wrap')
     def omit_undeclared_orientation(self, handler):
@@ -316,9 +316,9 @@ class GraphDraft(StrictModel):
         description="Explicitly reused frozen types. They can be relation endpoints or receive new property mappings under their existing identity contract. See inherited_graph_summary.entity_contracts.")
     inherited_entity_key_arities: dict[str, int] = Field(default_factory=dict, max_length=128,
         description="Optional expected identity key arity per inherited entity type.")
-    entities: list[EntityDefinition] = Field(default_factory=list, max_length=128)
-    relations: list[RelationDefinition] = Field(default_factory=list, max_length=128)
-    evidence_refs: list[str] = Field(default_factory=list, max_length=512)
+    entities: list[EntityDefinition] = Field(default_factory=list, max_length=512)
+    relations: list[RelationDefinition] = Field(default_factory=list, max_length=512)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=1024)
     rationale: str = Field(default="", max_length=8000)
     unresolved: list[str] = Field(default_factory=list, max_length=128,
         description="Only unmet requirements of the current user goal. Empty when covered; never invent missing work.")

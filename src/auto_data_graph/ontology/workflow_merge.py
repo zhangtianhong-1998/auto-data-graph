@@ -296,6 +296,26 @@ def _extract_branch_tuple(
     return bid, spec, dossier
 
 
+def _record_merge_failure(report_path: Path, stage: str, exc: Exception) -> None:
+    """Persist a privacy-safe structural failure record (zero raw business values)."""
+    try:
+        from pydantic import ValidationError
+        from .yaml_codec import _pydantic_diagnostics
+
+        payload: dict[str, Any] = {
+            'status': 'failed',
+            'failed_stage': stage,
+            'exception_type': type(exc).__name__,
+            'error_code': getattr(exc, 'code', None),
+        }
+        if isinstance(exc, ValidationError):
+            payload['validation_diagnostics'] = _pydantic_diagnostics(exc)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        write_yaml(report_path, payload)
+    except Exception:
+        pass
+
+
 def execute_ontology_merge_node(
     project_id: str,
     config: RunConfig,
@@ -312,53 +332,64 @@ def execute_ontology_merge_node(
 ) -> tuple[dict[str, Any], dict[str, Any], bool]:
     """Run M1+M2+M3 ontology merge, persist to 6 SQLite tables, then materialize ONCE (zero LLM)."""
     out = io_path(Path(output_dir))
-    stack, adapters, tables = _open_readonly_sources(config, source_credentials)
-    with stack:
-        branches = [
-            _extract_branch_tuple(
-                contrib,
-                unit_output_dir=(unit_dirs or {}).get(str(contrib.get('contributor_id') or '')),
+    report_path = out / 'ontology' / 'ontology_merge_report.yaml'
+    stage = 'open_sources'
+    try:
+        stack, adapters, tables = _open_readonly_sources(config, source_credentials)
+        with stack:
+            stage = 'extract_branches'
+            branches = [
+                _extract_branch_tuple(
+                    contrib,
+                    unit_output_dir=(unit_dirs or {}).get(str(contrib.get('contributor_id') or '')),
+                    adapters=adapters,
+                    tables=tables,
+                )
+                for contrib in node_inputs
+            ]
+            goal_text = (
+                getattr(config, 'goal_markdown', None)
+                or getattr(getattr(config, 'goal', None), 'purpose', None)
+                or ''
+            )
+            stage = 'run_ontology_merge'
+            unified_spec, merge_report = run_ontology_merge(
+                branches,
+                config=config,
+                name=f'{project_id}_ontology',
+                purpose=str(goal_text)[:2000],
                 adapters=adapters,
                 tables=tables,
+                api_key=model_api_key,
+                check_cancelled=check_cancelled,
+                on_model_call=on_model_call,
+                max_calls=mnode.max_calls,
+                remaining_seconds=remaining_seconds,
             )
-            for contrib in node_inputs
-        ]
-        goal_text = (
-            getattr(config, 'goal_markdown', None)
-            or getattr(getattr(config, 'goal', None), 'purpose', None)
-            or ''
-        )
-        unified_spec, merge_report = run_ontology_merge(
-            branches,
-            config=config,
-            name=f'{project_id}_ontology',
-            purpose=str(goal_text)[:2000],
-            adapters=adapters,
-            tables=tables,
-            api_key=model_api_key,
-            check_cancelled=check_cancelled,
-            on_model_call=on_model_call,
-            max_calls=mnode.max_calls,
-            remaining_seconds=remaining_seconds,
+
+        stage = 'store_version'
+        store = OntologyStore(ontology_db_path(out))
+        active_before = store.get_active(project_id)
+        structure_only = getattr(config, 'construction_target', 'instances') == 'structure'
+        created = store.create_version(
+            project_id,
+            unified_spec,
+            parent_version_id=active_before.version_id if active_before else None,
+            status='active' if structure_only else 'draft',
+            origin='workflow_merge',
+            access_fingerprint=access_fingerprint(config),
+            activate=structure_only,
         )
 
-    store = OntologyStore(ontology_db_path(out))
-    active_before = store.get_active(project_id)
-    structure_only = getattr(config, 'construction_target', 'instances') == 'structure'
-    created = store.create_version(
-        project_id,
-        unified_spec,
-        parent_version_id=active_before.version_id if active_before else None,
-        status='active' if structure_only else 'draft',
-        origin='workflow_merge',
-        access_fingerprint=access_fingerprint(config),
-        activate=structure_only,
-    )
-
-    merge_report['ontology_version_id'] = created.version_id
-    report_path = out / 'ontology' / 'ontology_merge_report.yaml'
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    write_yaml(report_path, merge_report)
+        merge_report['ontology_version_id'] = created.version_id
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        write_yaml(report_path, merge_report)
+    except AutoDataGraphError as exc:
+        _record_merge_failure(report_path, stage, exc)
+        raise
+    except Exception as exc:
+        _record_merge_failure(report_path, stage, exc)
+        raise AutoDataGraphError(f'ontology_merge_{stage}_failed') from None
 
     if structure_only:
         structure_graph = {
@@ -378,13 +409,21 @@ def execute_ontology_merge_node(
 
     # Single final deterministic zero-LLM materialization from the unified ontology!
     mat_config = config.model_copy(update={'output_dir': str(out)})
-    mat_result = materialize_ontology_version(
-        project_id,
-        mat_config,
-        version_id=created.version_id,
-        source_credentials=source_credentials or None,
-        activate=True,
-    )
+    try:
+        mat_result = materialize_ontology_version(
+            project_id,
+            mat_config,
+            version_id=created.version_id,
+            source_credentials=source_credentials or None,
+            activate=True,
+        )
+    except AutoDataGraphError as exc:
+        _record_merge_failure(report_path, 'materialize', exc)
+        raise
+    except Exception as exc:
+        _record_merge_failure(report_path, 'materialize', exc)
+        raise AutoDataGraphError('ontology_materialization_failed') from None
+
     merge_report['materialization'] = mat_result
     write_yaml(report_path, merge_report)
 

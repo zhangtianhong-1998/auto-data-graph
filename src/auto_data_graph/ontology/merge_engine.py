@@ -130,6 +130,53 @@ def _suggest_normalizers_from_profile(profile: dict[str, Any] | None) -> list[st
     return ops if len(ops) > 1 else []
 
 
+def _safe_identifier(base: str, suffix: str, used: set[str], *, max_len: int = 160) -> str:
+    """Build a collision-free identifier strictly bounded within max_len."""
+    clean_base = (base or 'item').strip() or 'item'
+    candidate = clean_base[:max_len]
+    if candidate not in used:
+        return candidate
+    sfx = f'__{suffix}' if suffix else '_2'
+    if len(clean_base) + len(sfx) <= max_len:
+        candidate = f'{clean_base}{sfx}'
+    else:
+        candidate = f'{clean_base[: max(1, max_len - len(sfx))]}{sfx}'
+    idx = 2
+    while candidate in used:
+        tail = f'_{idx}'
+        candidate = f'{clean_base[: max(1, max_len - len(tail))]}{tail}'
+        idx += 1
+    return candidate
+
+
+def _sanitize_concept_identity(concept: OntologyConcept) -> OntologyConcept:
+    """Keep identity_scope / identity_context_keys / key_names internally coherent after branch fusion."""
+    key_names = _merge_unique([], list(concept.key_names), cap=32)
+    key_set = set(key_names)
+    scope = concept.identity_scope
+    domain = concept.identity_domain.strip() if isinstance(concept.identity_domain, str) and concept.identity_domain.strip() else None
+    ctx_keys = [k for k in _merge_unique([], list(concept.identity_context_keys), cap=32) if k in key_set]
+    if scope == 'global' and not domain:
+        scope = 'unknown'
+    if scope == 'scoped':
+        if not ctx_keys:
+            scope = 'unknown'
+    else:
+        ctx_keys = []
+    return concept.model_copy(
+        update={
+            'key_names': key_names,
+            'identity_scope': scope,
+            'identity_domain': domain,
+            'identity_context_keys': ctx_keys,
+            'surface_names': _merge_unique([], list(concept.surface_names), cap=64),
+            'extends': _merge_unique([], list(concept.extends), cap=32),
+            'identity_evidence_refs': _merge_unique([], list(concept.identity_evidence_refs), cap=128),
+            'properties': list(concept.properties)[:256],
+        }
+    )
+
+
 def _merge_unique(left: list[str], right: list[str], *, cap: int = 64) -> list[str]:
     seen = set(left)
     out = list(left)
@@ -356,22 +403,45 @@ def analyze_branch_evidence_matrix(
 
     for branch_id, spec, dossier in branches:
         d_map = {c['concept_name']: c for c in (dossier.get('concepts') or []) if isinstance(c, dict)}
+        local_c_map: dict[str, str] = {}
         for c in spec.concepts:
-            cname = c.name if c.name not in seen_c else f'{c.name}__{branch_id}'
+            if len(union_concepts) >= 512:
+                break
+            cname = _safe_identifier(c.name, branch_id, seen_c, max_len=160)
             seen_c.add(cname)
+            local_c_map[c.name] = cname
             union_concepts.append(c.model_copy(update={'name': cname, 'concept_id': ''}))
             concept_distinct[cname] = max(
                 concept_distinct.get(cname, 0),
                 int((d_map.get(c.name) or {}).get('estimated_distinct_keys') or 0),
             )
             for m in spec.mappings:
+                if len(union_mappings) >= 4096:
+                    break
                 if m.target_kind in {'entity', 'metadata_column'} and m.target_id == c.name:
                     union_mappings.append(m.model_copy(update={'target_id': cname, 'mapping_id': ''}))
         for r in spec.relations:
-            rname = r.name if r.name not in seen_r else f'{r.name}__{branch_id}'
+            if len(union_relations) >= 512:
+                break
+            src_c = local_c_map.get(r.source_concept)
+            dst_c = local_c_map.get(r.target_concept)
+            if not src_c or not dst_c or src_c not in seen_c or dst_c not in seen_c:
+                continue
+            rname = _safe_identifier(r.name, branch_id, seen_r, max_len=160)
             seen_r.add(rname)
-            union_relations.append(r.model_copy(update={'name': rname, 'relation_id': ''}))
+            union_relations.append(
+                r.model_copy(
+                    update={
+                        'name': rname,
+                        'relation_id': '',
+                        'source_concept': src_c,
+                        'target_concept': dst_c,
+                    }
+                )
+            )
             for m in spec.mappings:
+                if len(union_mappings) >= 4096:
+                    break
                 if m.target_kind == 'relation' and m.target_id == r.name:
                     union_mappings.append(m.model_copy(update={'target_id': rname, 'mapping_id': ''}))
 
@@ -637,49 +707,56 @@ def apply_ontology_merge_plan(
         evidence_refs = _merge_unique(evidence_refs, list(spec.evidence_refs), cap=1024)
         prefixes.update(spec.prefixes)
         for c in spec.concepts:
-            target_name = remap[(bid, c.name)]
+            target_name = remap[(bid, c.name)][:160]
             dec = decision_by_canonical.get(target_name)
             prev = merged_concepts.get(target_name)
             if prev is None:
-                merged_concepts[target_name] = c.model_copy(
-                    update={
-                        'name': target_name,
-                        'concept_id': '',
-                        'original_type': None,
-                        'display_name': (dec.display_name if dec and dec.display_name else c.display_name),
-                        'key_names': (list(dec.key_names) if dec and dec.key_names else list(c.key_names)),
-                        'description': (dec.description if dec and dec.description else c.description),
-                        'surface_names': _merge_unique(
-                            list(dec.surface_names) if dec else [],
-                            list(c.surface_names),
-                        ),
-                        'materialization_mode': (
-                            dec.materialization_mode if dec else c.materialization_mode
-                        ),
-                    }
+                merged_concepts[target_name] = _sanitize_concept_identity(
+                    c.model_copy(
+                        update={
+                            'name': target_name,
+                            'concept_id': '',
+                            'original_type': None,
+                            'display_name': (dec.display_name if dec and dec.display_name else c.display_name)[:160],
+                            'key_names': (list(dec.key_names) if dec and dec.key_names else list(c.key_names)),
+                            'description': (dec.description if dec and dec.description else c.description)[:4000],
+                            'surface_names': _merge_unique(
+                                list(dec.surface_names) if dec else [],
+                                list(c.surface_names),
+                                cap=64,
+                            ),
+                            'materialization_mode': (
+                                dec.materialization_mode if dec else c.materialization_mode
+                            ),
+                        }
+                    )
                 )
             else:
                 props_map: OrderedDict[str, OntologyProperty] = OrderedDict((p.name, p) for p in prev.properties)
                 for p in c.properties:
+                    if len(props_map) >= 256:
+                        break
                     props_map.setdefault(p.name, p)
-                merged_concepts[target_name] = prev.model_copy(
-                    update={
-                        'display_name': prev.display_name or c.display_name,
-                        'description': prev.description or c.description,
-                        'key_names': prev.key_names or c.key_names,
-                        'surface_names': _merge_unique(list(prev.surface_names), list(c.surface_names)),
-                        'extends': _merge_unique(list(prev.extends), list(c.extends)),
-                        'identity_evidence_refs': _merge_unique(
-                            list(prev.identity_evidence_refs), list(c.identity_evidence_refs), cap=128
-                        ),
-                        'properties': list(props_map.values()),
-                    }
+                merged_concepts[target_name] = _sanitize_concept_identity(
+                    prev.model_copy(
+                        update={
+                            'display_name': (prev.display_name or c.display_name)[:160],
+                            'description': (prev.description or c.description)[:4000],
+                            'key_names': prev.key_names or c.key_names,
+                            'surface_names': _merge_unique(list(prev.surface_names), list(c.surface_names), cap=64),
+                            'extends': _merge_unique(list(prev.extends), list(c.extends), cap=32),
+                            'identity_evidence_refs': _merge_unique(
+                                list(prev.identity_evidence_refs), list(c.identity_evidence_refs), cap=128
+                            ),
+                            'properties': list(props_map.values()),
+                        }
+                    )
                 )
 
     # Build key normalization lookup (canonical_concept, source_id, schema, table) -> key_normalizers
     norm_lookup: dict[tuple[str, str, str, str], dict[str, list[str]]] = {}
     for kn in plan.key_normalizations:
-        cname = strip_definition_variant(kn.concept_name)
+        cname = strip_definition_variant(kn.concept_name)[:160]
         if kn.key_normalizers:
             norm_lookup[(cname, kn.source_id, kn.schema_name, kn.table)] = {
                 col: list(ops) for col, ops in kn.key_normalizers.items()
@@ -690,15 +767,25 @@ def apply_ontology_merge_plan(
     relation_remap: dict[tuple[str, str], str] = {}
     for bid, spec in branch_specs.items():
         for r in spec.relations:
-            src = remap.get((bid, r.source_concept), strip_definition_variant(r.source_concept))
-            dst = remap.get((bid, r.target_concept), strip_definition_variant(r.target_concept))
+            src = remap.get((bid, r.source_concept), strip_definition_variant(r.source_concept))[:160]
+            dst = remap.get((bid, r.target_concept), strip_definition_variant(r.target_concept))[:160]
             if src not in merged_concepts or dst not in merged_concepts:
                 continue
-            base = r.original_type or strip_definition_variant(r.name)
+            base = (r.original_type or strip_definition_variant(r.name))[:160]
             candidate = base
             existing = merged_relations.get(candidate)
             if existing is not None and (existing.source_concept != src or existing.target_concept != dst):
-                candidate = f'{base}__{src}_to_{dst}'
+                disambig = f'{base}__{src}_to_{dst}'
+                if len(disambig) > 160 or (
+                    disambig in merged_relations
+                    and (
+                        merged_relations[disambig].source_concept != src
+                        or merged_relations[disambig].target_concept != dst
+                    )
+                ):
+                    candidate = _safe_identifier(base, f'{src}_to_{dst}', set(merged_relations.keys()), max_len=160)
+                else:
+                    candidate = disambig
             relation_remap[(bid, r.name)] = candidate
             prev = merged_relations.get(candidate)
             if prev is None:
@@ -714,8 +801,8 @@ def apply_ontology_merge_plan(
             else:
                 merged_relations[candidate] = prev.model_copy(
                     update={
-                        'display_name': prev.display_name or r.display_name,
-                        'description': prev.description or r.description,
+                        'display_name': (prev.display_name or r.display_name)[:160],
+                        'description': (prev.description or r.description)[:4000],
                         'relation_role': prev.relation_role if prev.relation_role != 'auto' else r.relation_role,
                         'hierarchy_orientation': prev.hierarchy_orientation or r.hierarchy_orientation,
                         'allow_self_links': prev.allow_self_links or r.allow_self_links,
@@ -726,17 +813,24 @@ def apply_ontology_merge_plan(
     # Remap & deduplicate physical mappings, applying key_normalizations
     dedup_mappings: list[OntologyMapping] = []
     seen_mapping_keys: set[str] = set()
+    dominant_mapping_kind: dict[str, str] = {}
     for bid, spec in branch_specs.items():
         for m in spec.mappings:
             if m.target_kind in {'entity', 'metadata_column'}:
-                new_target = remap.get((bid, m.target_id), strip_definition_variant(m.target_id))
+                new_target = remap.get((bid, m.target_id), strip_definition_variant(m.target_id))[:160]
                 if new_target not in merged_concepts:
+                    continue
+                # Prevent mixing row entity mappings with metadata_column mappings on one merged concept
+                prev_kind = dominant_mapping_kind.get(new_target)
+                if prev_kind is None:
+                    dominant_mapping_kind[new_target] = m.mapping_kind
+                elif prev_kind != m.mapping_kind:
                     continue
                 extra_norms = norm_lookup.get((new_target, m.source_id, m.schema_name, m.table), {})
                 combined_norms = {**dict(m.key_normalizers or {}), **extra_norms}
                 # Ensure key_columns arity matches canonical concept key_names for row entity mappings
                 canon_keys = merged_concepts[new_target].key_names
-                if m.target_kind == 'entity' and canon_keys and len(m.key_columns) != len(canon_keys):
+                if m.target_kind == 'entity' and m.mapping_kind == 'row' and canon_keys and len(m.key_columns) != len(canon_keys):
                     continue
             else:
                 new_target = relation_remap.get((bid, m.target_id))
@@ -859,16 +953,29 @@ def apply_ontology_merge_plan(
             if not (m.target_kind == 'relation' and m.target_id in dropped_relations)
         ]
 
+    final_concepts = list(merged_concepts.values())[:512]
+    final_concept_names = {c.name for c in final_concepts}
+    final_relations = [
+        r for r in merged_relations.values()
+        if r.source_concept in final_concept_names and r.target_concept in final_concept_names
+    ][:512]
+    final_relation_names = {r.name for r in final_relations}
+    final_mappings = [
+        m for m in dedup_mappings
+        if (m.target_kind in {'entity', 'metadata_column'} and m.target_id in final_concept_names)
+        or (m.target_kind == 'relation' and m.target_id in final_relation_names)
+    ][:4096]
+
     unified = enrich_ontology_display_names(
         OntologySpec(
-            name=name,
-            purpose=purpose or ('; '.join(purposes)[:4000] if purposes else ''),
-            prefixes=prefixes,
-            concepts=list(merged_concepts.values()),
-            relations=list(merged_relations.values()),
-            mappings=dedup_mappings,
-            rules=dedup_rules,
-            evidence_refs=evidence_refs,
+            name=name[:160] or 'UnifiedOntology',
+            purpose=(purpose or ('; '.join(purposes)[:4000] if purposes else ''))[:4000],
+            prefixes=dict(list(prefixes.items())[:64]),
+            concepts=final_concepts,
+            relations=final_relations,
+            mappings=final_mappings,
+            rules=dedup_rules[:512],
+            evidence_refs=evidence_refs[:1024],
             rationale=plan.rationale[:8000],
         )
     )

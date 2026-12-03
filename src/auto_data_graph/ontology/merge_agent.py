@@ -46,11 +46,71 @@ _SYSTEM_PROMPT = """你是企业级数据本体架构师，负责将多个并行
 4. cross_branch_link_candidates: 分支未闭合外键列与另一分支概念主键的哈希交集线索；
 5. pitfalls: 自动体检发现的 P01–P08 结构坏味道。
 
-你的输出必须是严格符合 OntologyMergePlan JSON Schema 的对象，完成以下 4 项治理决策：
+你的输出必须是单个合法 JSON 对象（不要输出 Markdown 围栏或多余字段），严格使用以下结构与字段名：
+{
+  "concept_merges": [
+    {
+      "canonical_name": "metric",
+      "display_name": "经营指标",
+      "members": [{"branch_id": "extract_1", "concept_name": "report_item"}, {"branch_id": "extract_2", "concept_name": "metric"}],
+      "key_names": ["code"],
+      "materialization_mode": "materialized",
+      "description": "简要中文说明",
+      "surface_names": ["指标", "KPI"],
+      "reason": "合并理由"
+    }
+  ],
+  "key_normalizations": [
+    {
+      "concept_name": "metric",
+      "source_id": "excel_1",
+      "schema": "public",
+      "table": "bridge_table",
+      "key_normalizers": {"kpi_code": ["trim", "upper", "strip_prefix:KPI_", "strip_leading_zeros"]},
+      "reason": "清洗前缀"
+    }
+  ],
+  "cross_branch_relations": [
+    {
+      "name": "measured_by_org",
+      "display_name": "归属组织",
+      "source_concept": "metric",
+      "target_concept": "organization",
+      "relation_role": "reference",
+      "description": "跨分支关系说明",
+      "mapping": {
+        "source_id": "db_fin",
+        "schema": "public",
+        "table": "wide_finance",
+        "source_key_columns": ["metric_id"],
+        "target_key_columns": ["org_id"],
+        "target_lookup": {
+          "source_id": "db_org",
+          "schema": "public",
+          "table": "wide_org",
+          "match_columns": ["org_code"],
+          "key_columns": ["org_code"]
+        }
+      },
+      "reason": "实证依据"
+    }
+  ],
+  "pitfall_resolutions": [
+    {
+      "code": "P05",
+      "action": "set_virtual",
+      "targets": ["raw_detail_row"],
+      "reason": "超高基数明细表保留本体并转为 SQL 按需查询"
+    }
+  ],
+  "rationale": "总体融合说明"
+}
+
+治理规则：
 1. concept_merges: 将语义等价、同表同键、拼写差异（如 ropoffice vs repoffice）或同义分裂（如 report_item vs metric）的概念合并为唯一规范概念，统一简洁的英文 lower_snake_case 名称与简洁中文 display_name（≤16字），彻底消除 __def_* 变体。
-2. key_normalizations: 当两张表表示同一概念但 raw_overlap_containment 接近 0 而 stripped_overlap_containment 显著更高时，绑定安全声明式 key_normalizers（仅限 trim / upper / lower / casefold / nfkc / strip_leading_zeros / strip_prefix:<前缀> / strip_suffix:<后缀> / regex_extract:<正则>）。
-3. cross_branch_relations: 仅对证据充分（高键重合度或共享桥接表实证）的跨分支实体对新建跨分支关系与映射（不同表之间使用 target_lookup）。禁止凭空臆造无数据支撑的关系。
-4. pitfall_resolutions: 处置自动体检发现的坏味道——如删除双重拆分的冗余分段层级边（drop_relation）、修正矛盾的关系约束（fix_relation_constraints），以及将目标未要求逐行图谱化的超高基数原始明细表概念切换为虚拟概念（set_virtual，保留本体与 SQL Schema 供下游 SQL 查询）。"""
+2. key_normalizations: 仅当原始重合率接近 0 而去前缀重合率显著更高时绑定声明式操作（仅限 trim / upper / lower / casefold / nfkc / strip_leading_zeros / strip_prefix:<前缀> / strip_suffix:<后缀> / regex_extract:<正则>）。
+3. cross_branch_relations: 仅对证据充分的跨分支实体对新建跨分支关系与映射（跨表查找在 target_lookup 中必须使用 match_columns 与 key_columns）。禁止凭空臆造无数据支撑的关系。
+4. pitfall_resolutions: action 仅限 set_virtual / drop_relation / fix_relation_constraints / keep。若某项无决策则输出空数组 []。"""
 
 
 class _MergeBudget(BudgetAllocator):
@@ -145,15 +205,171 @@ def _compact_briefing(
                 for r in spec.relations[:64]
             ],
         })
+    raw_pitfalls = (matrix.get('pitfalls') or {}).get('pitfalls') or []
+    high_pri = [p for p in raw_pitfalls if p.get('code') != 'P02']
+    p02_items = [p for p in raw_pitfalls if p.get('code') == 'P02'][:15]
+    bounded_pitfalls = (high_pri[:25] + p02_items)[:40]
+
     return {
         'goal_purpose': goal_purpose[:1200],
         'branches': branch_summaries,
         'shared_tables': matrix.get('shared_tables') or [],
-        'exact_table_key_collisions': matrix.get('exact_table_key_collisions') or [],
+        'exact_table_key_collisions': (matrix.get('exact_table_key_collisions') or [])[:32],
         'concept_merge_candidates': (matrix.get('concept_merge_candidates') or [])[:48],
         'cross_branch_link_candidates': (matrix.get('cross_branch_link_candidates') or [])[:32],
-        'pitfalls': (matrix.get('pitfalls') or {}).get('pitfalls') or [],
+        'pitfalls': bounded_pitfalls,
     }
+
+
+def _strip_extra_fields(data: dict[str, Any], allowed: set[str]) -> dict[str, Any]:
+    return {k: v for k, v in data.items() if k in allowed and v is not None}
+
+
+def _normalize_lookup_dict(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    normalized = dict(raw)
+    if 'schema' not in normalized and 'schema_name' in normalized:
+        normalized['schema'] = normalized.pop('schema_name')
+    if 'key_columns' not in normalized and 'target_key_columns' in normalized:
+        normalized['key_columns'] = normalized.pop('target_key_columns')
+    return _strip_extra_fields(
+        normalized,
+        {'source_id', 'table', 'schema', 'predicate', 'match_columns', 'key_columns', 'cardinality', 'on_missing', 'key_normalizers'},
+    )
+
+
+def _parse_merge_plan_resilient(raw_plan: dict[str, Any]) -> tuple[OntologyMergePlan, list[dict[str, str]]]:
+    """Validate an LLM OntologyMergePlan, tolerating benign extra/alias keys & isolating single bad items."""
+    from pydantic import ValidationError
+    from .yaml_codec import _pydantic_diagnostics
+
+    try:
+        return OntologyMergePlan.model_validate(raw_plan), []
+    except ValidationError:
+        pass
+
+    dropped: list[dict[str, str]] = []
+    concept_merges: list[ConceptMergeDecision] = []
+    key_normalizations: list[KeyNormalizationBinding] = []
+    cross_branch_relations: list[CrossBranchRelationDecision] = []
+    pitfall_resolutions: list[PitfallResolutionDecision] = []
+
+    raw_cm = raw_plan.get('concept_merges')
+    if isinstance(raw_cm, list):
+        for idx, item in enumerate(raw_cm[:256]):
+            if not isinstance(item, dict):
+                continue
+            cand = dict(item)
+            if 'canonical_name' not in cand:
+                for alias in ('name', 'target_name', 'target_concept'):
+                    if isinstance(cand.get(alias), str):
+                        cand['canonical_name'] = cand.pop(alias)
+                        break
+            raw_members = cand.get('members') or cand.get('source_concepts')
+            if isinstance(raw_members, list):
+                fixed_members = []
+                for m in raw_members:
+                    if isinstance(m, dict):
+                        mm = dict(m)
+                        if 'branch_id' not in mm and 'branch' in mm:
+                            mm['branch_id'] = mm.pop('branch')
+                        if 'concept_name' not in mm and 'concept' in mm:
+                            mm['concept_name'] = mm.pop('concept')
+                        if 'concept_name' not in mm and 'name' in mm:
+                            mm['concept_name'] = mm.pop('name')
+                        fixed_members.append(_strip_extra_fields(mm, {'branch_id', 'concept_name'}))
+                cand['members'] = fixed_members
+            clean = _strip_extra_fields(
+                cand,
+                {'canonical_name', 'display_name', 'members', 'key_names', 'materialization_mode', 'description', 'surface_names', 'reason'},
+            )
+            try:
+                concept_merges.append(ConceptMergeDecision.model_validate(clean))
+            except ValidationError as exc:
+                for d in _pydantic_diagnostics(exc)[:2]:
+                    dropped.append({'path': f'concept_merges[{idx}].{d["path"]}', 'hint': d['hint']})
+
+    raw_kn = raw_plan.get('key_normalizations')
+    if isinstance(raw_kn, list):
+        for idx, item in enumerate(raw_kn[:256]):
+            if not isinstance(item, dict):
+                continue
+            cand = dict(item)
+            if 'schema' not in cand and 'schema_name' in cand:
+                cand['schema'] = cand.pop('schema_name')
+            if 'concept_name' not in cand and 'concept' in cand:
+                cand['concept_name'] = cand.pop('concept')
+            clean = _strip_extra_fields(
+                cand,
+                {'concept_name', 'source_id', 'schema', 'table', 'key_normalizers', 'reason'},
+            )
+            try:
+                key_normalizations.append(KeyNormalizationBinding.model_validate(clean))
+            except ValidationError as exc:
+                for d in _pydantic_diagnostics(exc)[:2]:
+                    dropped.append({'path': f'key_normalizations[{idx}].{d["path"]}', 'hint': d['hint']})
+
+    raw_cbr = raw_plan.get('cross_branch_relations')
+    if isinstance(raw_cbr, list):
+        for idx, item in enumerate(raw_cbr[:256]):
+            if not isinstance(item, dict):
+                continue
+            cand = dict(item)
+            if isinstance(cand.get('mapping'), dict):
+                m = dict(cand['mapping'])
+                if 'schema' not in m and 'schema_name' in m:
+                    m['schema'] = m.pop('schema_name')
+                if 'source_lookup' in m:
+                    m['source_lookup'] = _normalize_lookup_dict(m['source_lookup'])
+                if 'target_lookup' in m:
+                    m['target_lookup'] = _normalize_lookup_dict(m['target_lookup'])
+                cand['mapping'] = _strip_extra_fields(
+                    m,
+                    {'source_id', 'schema', 'table', 'source_key_columns', 'target_key_columns', 'key_normalizers', 'source_lookup', 'target_lookup', 'equal_endpoints'},
+                )
+            clean = _strip_extra_fields(
+                cand,
+                {'name', 'display_name', 'source_concept', 'target_concept', 'relation_role', 'hierarchy_orientation', 'acyclic', 'description', 'mapping', 'evidence_overlap_rate', 'reason'},
+            )
+            try:
+                cross_branch_relations.append(CrossBranchRelationDecision.model_validate(clean))
+            except ValidationError as exc:
+                for d in _pydantic_diagnostics(exc)[:2]:
+                    dropped.append({'path': f'cross_branch_relations[{idx}].{d["path"]}', 'hint': d['hint']})
+
+    raw_pr = raw_plan.get('pitfall_resolutions')
+    if isinstance(raw_pr, list):
+        for idx, item in enumerate(raw_pr[:256]):
+            if not isinstance(item, dict):
+                continue
+            cand = dict(item)
+            if 'targets' not in cand and isinstance(cand.get('target'), str):
+                cand['targets'] = [cand.pop('target')]
+            clean = _strip_extra_fields(cand, {'code', 'action', 'targets', 'reason'})
+            try:
+                pitfall_resolutions.append(PitfallResolutionDecision.model_validate(clean))
+            except ValidationError as exc:
+                for d in _pydantic_diagnostics(exc)[:2]:
+                    dropped.append({'path': f'pitfall_resolutions[{idx}].{d["path"]}', 'hint': d['hint']})
+
+    any_raw = any(
+        isinstance(raw_plan.get(k), list) and len(raw_plan[k]) > 0
+        for k in ('concept_merges', 'key_normalizations', 'cross_branch_relations', 'pitfall_resolutions')
+    )
+    any_valid = bool(concept_merges or key_normalizations or cross_branch_relations or pitfall_resolutions)
+    if any_raw and not any_valid:
+        raise AutoDataGraphError('invalid_merge_plan')
+
+    rationale = str(raw_plan.get('rationale') or '')[:8000]
+    plan = OntologyMergePlan(
+        concept_merges=concept_merges,
+        key_normalizations=key_normalizations,
+        cross_branch_relations=cross_branch_relations,
+        pitfall_resolutions=pitfall_resolutions,
+        rationale=rationale,
+    )
+    return plan, dropped[:16]
 
 
 def _extract_json_content(reply: dict[str, Any]) -> dict[str, Any]:
@@ -411,7 +627,9 @@ def run_ontology_merge(
                         audit['model_calls'] = counter.calls
                         audit['token_usage'] = reported_token_usage(reply.get('usage'))
                         raw_plan = _extract_json_content(reply)
-                        agent_plan = OntologyMergePlan.model_validate(raw_plan)
+                        agent_plan, dropped_items = _parse_merge_plan_resilient(raw_plan)
+                        if dropped_items:
+                            audit['dropped_plan_items'] = dropped_items
                         chosen_plan = _compose_with_deterministic_baseline(agent_plan, baseline_plan)
                         audit['status'] = 'agent_merged'
                     except AutoDataGraphError as exc:
@@ -420,10 +638,15 @@ def run_ontology_merge(
                             raise
                         audit['status'] = 'deterministic_fallback'
                         audit['reason'] = exc.code
-                    except Exception:
+                    except Exception as exc:
+                        from pydantic import ValidationError
+                        from .yaml_codec import _pydantic_diagnostics
+
                         audit['model_calls'] = counter.calls
                         audit['status'] = 'deterministic_fallback'
                         audit['reason'] = 'invalid_merge_plan'
+                        if isinstance(exc, ValidationError):
+                            audit['plan_validation_diagnostics'] = _pydantic_diagnostics(exc)
                     finally:
                         counter.close()
                 else:

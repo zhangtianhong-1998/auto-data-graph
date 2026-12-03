@@ -307,11 +307,36 @@ def materialize_ontology_version(
         }
     )
 
-    draft = ontology_to_draft(
-        record.spec,
-        draft_id=f'ontology_{record.version_id}',
-        only_materialized=True,
-    )
+    try:
+        draft = ontology_to_draft(
+            record.spec,
+            draft_id=f'ontology_{record.version_id}',
+            only_materialized=True,
+        )
+    except Exception as exc:
+        from pydantic import ValidationError
+        from .yaml_codec import _pydantic_diagnostics
+
+        diags = (
+            [{'code': 'ontology_draft_compile_failed', **item} for item in _pydantic_diagnostics(exc)]
+            if isinstance(exc, ValidationError)
+            else [{'code': 'ontology_draft_compile_failed', 'detail': type(exc).__name__}]
+        )
+        failed_rec = store.mark_status(
+            project_id, record.version_id, 'failed', diagnostics=diags, activate=False
+        )
+        return {
+            'status': 'validation_failed',
+            'passed': False,
+            'version_id': failed_rec.version_id,
+            'active_version_id': prev_active.version_id if prev_active else None,
+            'graph_version': prev_active.materialized_graph_version if prev_active else None,
+            'diagnostics': diags,
+            'identity_contract_diff': contract_diff,
+            'nodes': 0,
+            'edges': 0,
+            'llm_calls': 0,
+        }
     if not draft.entities:
         diags = [{'code': 'ontology_has_no_materializable_mappings'}]
         failed_rec = store.mark_status(

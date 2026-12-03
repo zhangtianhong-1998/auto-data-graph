@@ -246,7 +246,7 @@ class OntologySpec(StrictModel):
     prefixes: dict[str, str] = Field(default_factory=dict, max_length=64)
     concepts: list[OntologyConcept] = Field(default_factory=list, max_length=512)
     relations: list[OntologyRelation] = Field(default_factory=list, max_length=512)
-    mappings: list[OntologyMapping] = Field(default_factory=list, max_length=2048)
+    mappings: list[OntologyMapping] = Field(default_factory=list, max_length=4096)
     rules: list[OntologyRule] = Field(default_factory=list, max_length=512)
     evidence_refs: list[str] = Field(default_factory=list, max_length=1024)
     rationale: str = Field(default='', max_length=8000)

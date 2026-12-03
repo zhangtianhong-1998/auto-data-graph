@@ -909,3 +909,221 @@ def test_real_workspace_structure_branch_capture_checkpoint_and_merge_e2e(tmp_pa
     # No spurious duplicate 'default' ontology record created
     assert store.list_versions('default') == []
 
+
+# ---------------------------------------------------------------------------
+# 7. Exact reproduction of 254+ metadata_column measure mappings (>128),
+#    180 relations (>128), >100-char names, mixed mapping_kind, and
+#    Merge Agent resilient plan parsing
+# ---------------------------------------------------------------------------
+
+def test_large_scale_measure_column_mappings_and_high_relation_count_compile(tmp_path: Path):
+    """Reproduces the real-world 254-column merged `measure` concept & >128 relations."""
+    from auto_data_graph.ontology.compiler import ontology_to_draft
+
+    # Build 4 branches contributing 300 unique metadata_column mappings to `measure`
+    # plus 160 relations across concepts and >32 surface_names
+    branches = []
+    for b_idx in range(4):
+        bid = f'extract_{b_idx + 1}'
+        c_names = [f'dim_{b_idx}_{k}' for k in range(5)]
+        concepts = [
+            OntologyConcept(
+                name='measure',
+                display_name='度量指标',
+                key_names=['source_id', 'schema', 'table', 'column'],
+                surface_names=[f'度量别名_{b_idx}_{k}' for k in range(12)],
+            ),
+            *[
+                OntologyConcept(
+                    name=cn,
+                    display_name=f'维度_{b_idx}_{k}',
+                    key_names=['code'],
+                    identity_scope='scoped',
+                    identity_context_keys=['code'],
+                )
+                for k, cn in enumerate(c_names)
+            ],
+        ]
+        mappings = [
+            OntologyMapping(
+                target_kind='metadata_column',
+                target_id='measure',
+                source_id='gauss_1',
+                schema='public',
+                table=f'fact_wide_{b_idx}',
+                mapping_kind='metadata_column',
+                column=f'col_metric_{b_idx}_{m_i}',
+                label=f'指标列_{b_idx}_{m_i}',
+                evidence_refs=['e1'],
+            )
+            for m_i in range(75)  # 4 * 75 = 300 > 254 > 128!
+        ]
+        # Also inject 1 conflicting row mapping on branch 1 to ensure mixed_entity_identity_origins never crashes
+        if b_idx == 1:
+            mappings.append(
+                OntologyMapping(
+                    target_kind='entity',
+                    target_id='measure',
+                    source_id='gauss_1',
+                    schema='public',
+                    table='fact_wide_1',
+                    mapping_kind='row',
+                    key_columns=['col_metric_1_0'],
+                )
+            )
+        for cn in c_names:
+            mappings.append(
+                OntologyMapping(
+                    target_kind='entity',
+                    target_id=cn,
+                    source_id='gauss_1',
+                    schema='public',
+                    table=f'fact_wide_{b_idx}',
+                    key_columns=['code'],
+                )
+            )
+        relations = []
+        for r_i in range(42):  # 4 * 42 = 168 > 128!
+            src = c_names[r_i % len(c_names)]
+            dst = c_names[(r_i + 1) % len(c_names)]
+            rname = f'very_long_enterprise_relation_segment_name_{b_idx}_{r_i}_' + ('x' * 55)
+            relations.append(
+                OntologyRelation(
+                    name=rname,
+                    source_concept=src,
+                    target_concept=dst,
+                    relation_role='association',
+                )
+            )
+            mappings.append(
+                OntologyMapping(
+                    target_kind='relation',
+                    target_id=rname,
+                    source_id='gauss_1',
+                    schema='public',
+                    table=f'fact_wide_{b_idx}',
+                    source_key_columns=['code'],
+                    target_key_columns=['code'],
+                )
+            )
+        spec = OntologySpec(
+            name=f'{bid}_ontology',
+            concepts=concepts,
+            relations=relations,
+            mappings=mappings,
+            evidence_refs=['e1'],
+        )
+        dossier = build_branch_dossier(bid, spec)
+        branches.append((bid, spec, dossier))
+
+    unified_spec, report = run_ontology_merge(branches, name='EnterpriseUnified')
+    measure_maps = [m for m in unified_spec.mappings if m.target_id == 'measure']
+    assert len(measure_maps) == 300
+    assert len(unified_spec.relations) == 168
+
+    # Compiling to GraphDraft MUST succeed with 300 mappings on `measure` and 168 relations!
+    draft = ontology_to_draft(unified_spec, draft_id='enterprise_v1', only_materialized=True)
+    measure_ent = next(e for e in draft.entities if e.type == 'measure')
+    assert len(measure_ent.mappings) == 300
+    assert len(draft.relations) == 168
+    assert len(measure_ent.surface_names) == 48  # > 32 old cap!
+
+
+def test_merge_agent_resilient_plan_parser_tolerates_aliases_and_isolates_bad_items(tmp_path: Path, monkeypatch):
+    """LLM responses in json_object mode with extra/alias keys or 1 bad item must not trigger full fallback."""
+    cfg, spec_b1, spec_b2 = _build_three_table_fixture(tmp_path)
+    cfg = cfg.model_copy(update={
+        'model': ModelConfig(
+            mode='in_environment',
+            base_url='https://llm.internal/v1',
+            model='qwen-test',
+            api_key_env='TEST_MERGE_KEY',
+            response_format='json_object',
+            max_calls=2,
+        )
+    })
+
+    s_ex = _open_csv(Path(cfg.sources[0].path), 'excel_1', 'excel_bridge')
+    s_fin = _open_csv(Path(cfg.sources[1].path), 'db_fin', 'wide_finance')
+    s_org = _open_csv(Path(cfg.sources[2].path), 'db_org', 'wide_org')
+    try:
+        adapters = {'excel_1': s_ex, 'db_fin': s_fin, 'db_org': s_org}
+        tables = s_ex.describe() + s_fin.describe() + s_org.describe()
+        dos_b1 = build_branch_dossier('extract_1', spec_b1, adapters=adapters, tables=tables)
+        dos_b2 = build_branch_dossier('extract_2', spec_b2, adapters=adapters, tables=tables)
+
+        # Simulate realistic json_object output with:
+        # - extra top-level key (`notes`)
+        # - alias keys (`branch`/`concept`, `schema_name`, `target_key_columns` inside target_lookup)
+        # - 1 invalid pitfall action that should be dropped cleanly without losing valid merges!
+        noisy_llm_plan = {
+            'notes': 'extra commentary field that StrictModel alone would reject',
+            'concept_merges': [
+                {
+                    'target_name': 'metric',
+                    'display_name': '经营指标',
+                    'members': [
+                        {'branch': 'extract_1', 'concept': 'report_item', 'confidence': 0.98},
+                        {'branch': 'extract_2', 'concept': 'metric'},
+                    ],
+                    'key_names': ['code'],
+                    'extra_note': 'ignored cleanly',
+                }
+            ],
+            'cross_branch_relations': [
+                {
+                    'name': 'measured_by_org',
+                    'display_name': '归属组织',
+                    'source_concept': 'metric',
+                    'target_concept': 'organization',
+                    'mapping': {
+                        'source_id': 'db_fin',
+                        'schema_name': 'public',
+                        'table': 'wide_finance',
+                        'source_key_columns': ['metric_id'],
+                        'target_key_columns': ['org_id'],
+                        'target_lookup': {
+                            'source_id': 'db_org',
+                            'schema_name': 'public',
+                            'table': 'wide_org',
+                            'match_columns': ['org_code'],
+                            'target_key_columns': ['org_code'],
+                        },
+                    },
+                }
+            ],
+            'pitfall_resolutions': [
+                {'code': 'P99', 'action': 'bogus_unsupported_action', 'targets': ['metric']},
+            ],
+            'rationale': 'Resilient parse test',
+        }
+
+        import auto_data_graph.runtime.llm_transport as llm_transport
+
+        def fake_request_completion(model, budget, transport, key, payload):
+            transport.calls += 1
+            return {
+                'choices': [{'message': {'content': json.dumps(noisy_llm_plan, ensure_ascii=False)}, 'finish_reason': 'stop'}],
+                'usage': {'prompt_tokens': 300, 'completion_tokens': 150},
+            }
+
+        monkeypatch.setattr(llm_transport, 'request_completion', fake_request_completion)
+
+        unified_spec, report = run_ontology_merge(
+            [('extract_1', spec_b1, dos_b1), ('extract_2', spec_b2, dos_b2)],
+            config=cfg,
+            name='ResilientUnified',
+            adapters=adapters,
+            tables=tables,
+            api_key='sk-fake',
+        )
+        assert report['status'] == 'agent_merged'
+        assert any(r.name == 'measured_by_org' for r in unified_spec.relations)
+        assert report.get('dropped_plan_items')
+        assert any('pitfall_resolutions[0]' in d['path'] for d in report['dropped_plan_items'])
+    finally:
+        s_ex.close()
+        s_fin.close()
+        s_org.close()
+
+

@@ -1028,6 +1028,8 @@ def ontology_to_draft(
     materialized_concepts: set[str] = set()
 
     for concept in spec.concepts:
+        if len(entities) >= 512:
+            break
         if concept.kind != 'entity':
             continue
         if only_materialized and concept.materialization_mode != 'materialized':
@@ -1035,74 +1037,108 @@ def ontology_to_draft(
         raw_mappings = mappings_by_target.get(('entity', concept.name), [])
         if not raw_mappings:
             continue
-        draft_mappings: list[EntityMapping | MetadataColumnMapping] = []
-        is_meta = all(m.mapping_kind == 'metadata_column' for m in raw_mappings)
-        for m in raw_mappings:
-            if m.mapping_kind == 'metadata_column':
-                draft_mappings.append(
-                    MetadataColumnMapping(
-                        kind='metadata_column',
-                        source_id=m.source_id,
-                        schema=m.schema_name,
-                        table=m.table,
-                        column=m.column or '',
-                        label=m.label,
-                        aliases=list(m.aliases),
-                        semantic_annotations=dict(m.semantic_annotations),
-                        evidence_refs=list(m.evidence_refs) or ['ontology:declared'],
-                    )
-                )
-            else:
-                draft_mappings.append(
-                    EntityMapping(
-                        source_id=m.source_id,
-                        schema=m.schema_name,
-                        table=m.table,
-                        predicate=m.predicate,
-                        key_columns=list(m.key_columns),
-                        label_column=m.label_column,
-                        english_name_column=m.english_name_column,
-                        description_column=m.description_column,
-                        alias_columns=list(m.alias_columns),
-                        display_columns=dict(m.display_columns),
-                        properties=dict(m.properties_map),
-                        constant_properties=dict(m.constant_properties),
-                        identity_qualifiers=dict(m.identity_qualifiers),
-                        hierarchy_position_roles=dict(m.hierarchy_position_roles),
-                        context_columns=list(m.context_columns),
-                        key_normalizers={k: list(v) for k, v in (m.key_normalizers or {}).items()},
-                        business_context=m.business_context.model_copy(deep=True),
-                    )
-                )
+
+        row_mappings = [m for m in raw_mappings if m.mapping_kind != 'metadata_column']
+        meta_mappings = [m for m in raw_mappings if m.mapping_kind == 'metadata_column' and m.column]
+        is_meta = bool(meta_mappings) and not row_mappings
+        selected_mappings = meta_mappings if is_meta else row_mappings
+        if not selected_mappings:
+            continue
+
         key_names = (
             list(COLUMN_IDENTITY_NAMES)
             if is_meta
-            else (list(concept.key_names) or list(raw_mappings[0].key_columns))
+            else _merge_unique([], list(concept.key_names) or list(selected_mappings[0].key_columns))[:32]
         )
-        # Global identity requires evidence refs in GraphDraft; ensure non-empty when global
-        id_refs = list(concept.identity_evidence_refs)
-        if concept.identity_scope == 'global' and not id_refs:
-            id_refs = ['ontology:declared']
+        if not key_names:
+            continue
+
+        draft_mappings: list[EntityMapping | MetadataColumnMapping] = []
+        for m in selected_mappings:
+            if len(draft_mappings) >= 2048:
+                break
+            try:
+                if is_meta:
+                    draft_mappings.append(
+                        MetadataColumnMapping(
+                            kind='metadata_column',
+                            source_id=m.source_id,
+                            schema=m.schema_name,
+                            table=m.table,
+                            column=m.column or '',
+                            label=m.label,
+                            aliases=list(m.aliases)[:32],
+                            semantic_annotations=dict(m.semantic_annotations),
+                            evidence_refs=list(m.evidence_refs)[:128] or ['ontology:declared'],
+                        )
+                    )
+                else:
+                    if len(m.key_columns) != len(key_names):
+                        continue
+                    draft_mappings.append(
+                        EntityMapping(
+                            source_id=m.source_id,
+                            schema=m.schema_name,
+                            table=m.table,
+                            predicate=m.predicate,
+                            key_columns=list(m.key_columns),
+                            label_column=m.label_column,
+                            english_name_column=m.english_name_column,
+                            description_column=m.description_column,
+                            alias_columns=list(m.alias_columns)[:32],
+                            display_columns=dict(m.display_columns),
+                            properties=dict(m.properties_map),
+                            constant_properties=dict(m.constant_properties),
+                            identity_qualifiers=dict(m.identity_qualifiers),
+                            hierarchy_position_roles=dict(m.hierarchy_position_roles),
+                            context_columns=list(m.context_columns)[:32],
+                            key_normalizers={k: list(v) for k, v in (m.key_normalizers or {}).items()},
+                            business_context=m.business_context.model_copy(deep=True),
+                        )
+                    )
+            except Exception:
+                continue
+        if not draft_mappings:
+            continue
+
+        # Keep identity scope / domain / context_keys coherent with GraphDraft validators
+        id_scope = 'unknown' if is_meta else concept.identity_scope
+        id_domain = None if is_meta else (concept.identity_domain.strip() if isinstance(concept.identity_domain, str) and concept.identity_domain.strip() else None)
+        id_refs = [] if is_meta else list(concept.identity_evidence_refs)[:128]
+        id_ctx = [] if is_meta else [k for k in _merge_unique([], list(concept.identity_context_keys)) if k in key_names][:32]
+        if id_scope == 'global':
+            if not id_domain:
+                id_scope = 'unknown'
+            elif not id_refs:
+                id_refs = ['ontology:declared']
+        if id_scope == 'scoped':
+            if not id_ctx:
+                id_scope = 'unknown'
+        else:
+            id_ctx = []
+
         entities.append(
             EntityDefinition(
-                type=concept.name,
-                display_name=concept.display_name,
-                description=concept.description,
+                type=concept.name[:160],
+                display_name=concept.display_name[:160],
+                description=concept.description[:4000],
                 key_names=key_names,
-                identity_scope='unknown' if is_meta else concept.identity_scope,
-                identity_domain=None if is_meta else concept.identity_domain,
-                identity_context_keys=[] if is_meta else list(concept.identity_context_keys),
-                identity_evidence_refs=[] if is_meta else id_refs,
-                identity_explanations=[] if is_meta else list(concept.identity_explanations),
+                identity_scope=id_scope,
+                identity_domain=id_domain,
+                identity_context_keys=id_ctx,
+                identity_evidence_refs=id_refs,
+                identity_explanations=[] if is_meta else list(concept.identity_explanations)[:128],
                 mappings=draft_mappings,
                 display_mode=concept.display_mode,
-                surface_names=list(concept.surface_names),
+                surface_names=list(concept.surface_names)[:64],
             )
         )
         materialized_concepts.add(concept.name)
 
     relations: list[RelationDefinition] = []
     for rel in spec.relations:
+        if len(relations) >= 512:
+            break
         if rel.source_concept not in materialized_concepts or rel.target_concept not in materialized_concepts:
             continue
         raw_mappings = mappings_by_target.get(('relation', rel.name), [])
@@ -1110,35 +1146,42 @@ def ontology_to_draft(
             continue
         rel_mappings: list[RelationMapping] = []
         for m in raw_mappings:
-            rel_mappings.append(
-                RelationMapping(
-                    source_id=m.source_id,
-                    schema=m.schema_name,
-                    table=m.table,
-                    predicate=m.predicate,
-                    properties=dict(m.properties_map),
-                    constant_properties=dict(m.constant_properties),
-                    hierarchy_position_roles=dict(m.hierarchy_position_roles),
-                    context_columns=list(m.context_columns),
-                    key_normalizers={k: list(v) for k, v in (m.key_normalizers or {}).items()},
-                    business_context=m.business_context.model_copy(deep=True),
-                    source_key_columns=list(m.source_key_columns),
-                    target_key_columns=list(m.target_key_columns),
-                    source_metadata=m.source_metadata.model_copy(deep=True) if m.source_metadata else None,
-                    target_metadata=m.target_metadata.model_copy(deep=True) if m.target_metadata else None,
-                    metadata_basis=m.metadata_basis,
-                    source_lookup=m.source_lookup.model_copy(deep=True) if m.source_lookup else None,
-                    target_lookup=m.target_lookup.model_copy(deep=True) if m.target_lookup else None,
-                    equal_endpoints=m.equal_endpoints,
+            if len(rel_mappings) >= 2048:
+                break
+            try:
+                rel_mappings.append(
+                    RelationMapping(
+                        source_id=m.source_id,
+                        schema=m.schema_name,
+                        table=m.table,
+                        predicate=m.predicate,
+                        properties=dict(m.properties_map),
+                        constant_properties=dict(m.constant_properties),
+                        hierarchy_position_roles=dict(m.hierarchy_position_roles),
+                        context_columns=list(m.context_columns)[:32],
+                        key_normalizers={k: list(v) for k, v in (m.key_normalizers or {}).items()},
+                        business_context=m.business_context.model_copy(deep=True),
+                        source_key_columns=list(m.source_key_columns),
+                        target_key_columns=list(m.target_key_columns),
+                        source_metadata=m.source_metadata.model_copy(deep=True) if m.source_metadata else None,
+                        target_metadata=m.target_metadata.model_copy(deep=True) if m.target_metadata else None,
+                        metadata_basis=m.metadata_basis,
+                        source_lookup=m.source_lookup.model_copy(deep=True) if m.source_lookup else None,
+                        target_lookup=m.target_lookup.model_copy(deep=True) if m.target_lookup else None,
+                        equal_endpoints=m.equal_endpoints,
+                    )
                 )
-            )
+            except Exception:
+                continue
+        if not rel_mappings:
+            continue
         relations.append(
             RelationDefinition(
-                type=rel.name,
-                display_name=rel.display_name,
-                description=rel.description,
-                source_type=rel.source_concept,
-                target_type=rel.target_concept,
+                type=rel.name[:160],
+                display_name=rel.display_name[:160],
+                description=rel.description[:4000],
+                source_type=rel.source_concept[:160],
+                target_type=rel.target_concept[:160],
                 hierarchy_orientation=rel.hierarchy_orientation,
                 relation_role=rel.relation_role,
                 allow_self_links=rel.allow_self_links,
@@ -1148,12 +1191,12 @@ def ontology_to_draft(
         )
 
     return GraphDraft(
-        draft_id=draft_id,
-        purpose=spec.purpose,
+        draft_id=draft_id[:80] or 'unified_ontology',
+        purpose=spec.purpose[:4000],
         entities=entities,
         relations=relations,
-        evidence_refs=list(spec.evidence_refs),
-        rationale=spec.rationale,
+        evidence_refs=list(spec.evidence_refs)[:1024],
+        rationale=spec.rationale[:8000],
     )
 
 
