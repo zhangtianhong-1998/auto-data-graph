@@ -137,8 +137,8 @@ describe('WorkflowEditor 物理表重叠校验与互斥重分配', () => {
     expect(bridgeInfo).not.toBeNull()
     expect(bridgeInfo?.textContent).toContain('已识别 1 张跨节点共享桥接表')
     expect(bridgeInfo?.textContent).toContain('public.shared_bridge')
-    // Canvas merge card renders ontology_merge badge and description
+    // Canvas merge card renders ontology_merge badge and unified strategy chip
     expect(root.textContent).toContain('本体融合')
-    expect(root.textContent).toContain('本体层融合并建跨分支关联')
+    expect(root.textContent).toContain('本体层融合 · 跨分支关联 · 单次物化')
   })
 })

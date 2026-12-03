@@ -4,13 +4,10 @@ import WorkflowNodeInputs from './WorkflowNodeInputs.vue'
 
 const wfArrowId = `wf-arrow-${useId()}`
 import type {
-  CrossTableAlignmentMode,
   InheritedGraphRef,
-  MergePolicyConfig,
   Metadata,
   Project,
   ProjectFile,
-  RelationFusionMode,
   SourceConfig,
   WorkflowConfig,
   WorkflowEdgeConfig,
@@ -60,14 +57,17 @@ function normalizeWorkflow(raw: WorkflowConfig | null): WorkflowConfig {
     document_ids: u.document_ids === undefined ? null : u.document_ids ? [...u.document_ids] : null,
     position: u.position ? { ...u.position } : { x: 60, y: 40 + idx * 140 },
   }))
-  const mergeNodes = (raw.merge_nodes || []).map((m, idx) => ({
-    ...m,
-    merge_mode: m.merge_mode || 'deterministic',
-    source_ids: [...(m.source_ids || [])],
-    source_table_overrides: { ...(m.source_table_overrides || {}) },
-    document_ids: m.document_ids === undefined ? null : m.document_ids ? [...m.document_ids] : null,
-    position: m.position ? { ...m.position } : { x: 350, y: 120 + idx * 150 },
-  }))
+  const mergeNodes = (raw.merge_nodes || []).map((m, idx) => {
+    const { merge_policy: _legacyPolicy, ...rest } = m
+    return {
+      ...rest,
+      merge_mode: 'ontology_merge' as const,
+      source_ids: [],
+      source_table_overrides: {},
+      document_ids: null,
+      position: m.position ? { ...m.position } : { x: 350, y: 120 + idx * 150 },
+    }
+  })
   return {
     ...raw,
     enabled: Boolean(raw.enabled),
@@ -163,8 +163,8 @@ function makeMergeNode(
   const mid = nextId('merge', used)
   return {
     node_id: mid,
-    label: label || `合并节点 ${merges.length + 1}`,
-    merge_mode: 'overlap_review',
+    label: label || `本体融合节点 ${merges.length + 1}`,
+    merge_mode: 'ontology_merge',
     source_ids: [],
     source_table_overrides: {},
     document_ids: null,
@@ -750,47 +750,6 @@ function updateMergeNodeField<K extends keyof WorkflowMergeNodeConfig>(
   commit(next)
 }
 
-function effectiveRelationFusionMode(mnode: WorkflowMergeNodeConfig): RelationFusionMode {
-  return mnode.merge_policy?.relation_fusion_mode || current.value.merge_policy?.relation_fusion_mode || 'preserve'
-}
-
-function effectiveCrossTableAlignmentMode(mnode: WorkflowMergeNodeConfig): CrossTableAlignmentMode {
-  return mnode.merge_policy?.cross_table_alignment_mode || current.value.merge_policy?.cross_table_alignment_mode || 'strict_contract'
-}
-
-function relationFusionChip(mode: RelationFusionMode): string {
-  if (mode === 'coalesce_verified_hierarchy') return '融合层级关系'
-  if (mode === 'coalesce_verified') return '融合已证实关系'
-  return ''
-}
-
-function updateMergeNodePolicyField<K extends 'relation_fusion_mode' | 'cross_table_alignment_mode'>(
-  index: number,
-  key: K,
-  val: NonNullable<MergePolicyConfig[K]>,
-) {
-  const next = normalizeWorkflow(current.value)
-  const node = next.merge_nodes?.[index]
-  if (!node) return
-  const defaults = {
-    relation_fusion_mode: 'preserve',
-    cross_table_alignment_mode: 'strict_contract',
-  } as const
-  const workflowInherited = next.merge_policy?.[key]
-  const policy: MergePolicyConfig = node.merge_policy ? { ...node.merge_policy } : {}
-  if (val === defaults[key] && (!workflowInherited || workflowInherited === defaults[key])) {
-    delete policy[key]
-  } else {
-    policy[key] = val
-  }
-  if (Object.keys(policy).length === 0) {
-    delete node.merge_policy
-  } else {
-    node.merge_policy = policy
-  }
-  commit(next)
-}
-
 function updateWorkers(raw: string) {
   if (raw.trim() === '') return
   const parsed = Number(raw)
@@ -1066,7 +1025,7 @@ function deduplicateUnitTables() {
           <span class="mono">
             {{ sharedBridgeTables.slice(0, 5).map(item => `${item.key}（${item.units.join(' / ')}）`).join('；') }}
           </span>
-          。建议下游合并节点选用「本体层融合（ontology_merge）」，将在本体层自动合并共享表上的重叠概念并借此建立跨分支关联。
+          。下游合并节点默认以「本体层融合」运行，将自动合并共享表上的重叠概念并借此建立跨分支关联。
         </p>
       </div>
     </div>
@@ -1175,13 +1134,11 @@ function deduplicateUnitTables() {
                   @click.stop="completeWireTo(mnode.node_id)"
                 >○</button>
                 <div class="wf-node-head">
-                  <span class="badge amber">{{ mnode.merge_mode === 'ontology_merge' ? '本体融合' : mnode.merge_mode === 'merge_and_extract' ? '合并抽取' : '合并' }}</span>
+                  <span class="badge amber">本体融合</span>
                   <strong>{{ mnode.label || mnode.node_id }}</strong>
                 </div>
                 <div class="wf-node-body">
-                  <span class="wf-chip">{{ mnode.merge_mode === 'ontology_merge' ? '本体层融合并建跨分支关联' : mnode.merge_mode === 'merge_and_extract' ? '补充跨分支关系' : mnode.merge_mode === 'overlap_review' ? '审查分支间的重叠模式' : '按已有规则合并' }}</span>
-                  <span v-if="relationFusionChip(effectiveRelationFusionMode(mnode))" class="wf-chip">{{ relationFusionChip(effectiveRelationFusionMode(mnode)) }}</span>
-                  <span v-if="effectiveCrossTableAlignmentMode(mnode) === 'same_source_verified_names'" class="wf-chip">同源跨表对齐</span>
+                  <span class="wf-chip">本体层融合 · 跨分支关联 · 单次物化</span>
                 </div>
                 <button
                   type="button"
@@ -1299,56 +1256,18 @@ function deduplicateUnitTables() {
               />
             </div>
 
-            <div class="field">
-              <label :for="`inspector-merge-mode-${selectedMergeIndex}`">合并执行方式</label>
-              <select
-                :id="`inspector-merge-mode-${selectedMergeIndex}`"
-                :value="current.merge_nodes[selectedMergeIndex]!.merge_mode"
-                :disabled="locked"
-                @change="updateMergeNodeField(selectedMergeIndex, 'merge_mode', ($event.target as HTMLSelectElement).value as WorkflowMergeNodeConfig['merge_mode'])"
-              >
-                <option value="ontology_merge">本体层融合并建立跨分支关联（推荐：合并后再统一物化）</option>
-                <option value="overlap_review">由模型审查重叠模式，再按证据合并</option>
-                <option value="deterministic">按已有规则合并</option>
-                <option value="merge_and_extract">合并后用模型补充跨分支关系</option>
-              </select>
+            <div class="wf-merge-strategy-card" data-testid="merge-standard-strategy">
+              <div class="wf-merge-strategy-head">
+                <span class="badge green">默认内置策略</span>
+                <strong>本体层融合与跨分支关联</strong>
+              </div>
+              <p class="field-hint">合并节点采用平台统一的本体融合流程，无需额外配置策略：</p>
+              <ul class="wf-merge-strategy-list">
+                <li>上游并行分支仅沉淀候选本体与脱敏证据包，不重复物化实例图谱</li>
+                <li>自动归并同表/同义概念、清洗跨表主键前缀、执行结构坏味道体检（P01–P08）</li>
+                <li>实证建立跨分支实体关联并写入统一本体库，最终执行单次零 LLM 实例物化</li>
+              </ul>
             </div>
-
-            <div class="field">
-              <label :for="`inspector-merge-relation-fusion-${selectedMergeIndex}`">关系融合策略</label>
-              <select
-                :id="`inspector-merge-relation-fusion-${selectedMergeIndex}`"
-                :value="effectiveRelationFusionMode(current.merge_nodes[selectedMergeIndex]!)"
-                :disabled="locked"
-                @change="updateMergeNodePolicyField(selectedMergeIndex, 'relation_fusion_mode', ($event.target as HTMLSelectElement).value as RelationFusionMode)"
-              >
-                <option value="preserve">保留全部原始关系（默认）</option>
-                <option value="coalesce_verified_hierarchy">融合同表已证实层级关系（推荐）</option>
-                <option value="coalesce_verified">融合同表已证实层级与同列普通关系</option>
-              </select>
-              <p class="field-hint">节点对齐后，将同表同语义的平行关系边无损合为一条，保留全部来源支持、权限与血缘。</p>
-            </div>
-
-            <div class="field">
-              <label :for="`inspector-merge-cross-table-${selectedMergeIndex}`">跨表共享维度对齐策略</label>
-              <select
-                :id="`inspector-merge-cross-table-${selectedMergeIndex}`"
-                :value="effectiveCrossTableAlignmentMode(current.merge_nodes[selectedMergeIndex]!)"
-                :disabled="locked"
-                @change="updateMergeNodePolicyField(selectedMergeIndex, 'cross_table_alignment_mode', ($event.target as HTMLSelectElement).value as CrossTableAlignmentMode)"
-              >
-                <option value="strict_contract">仅按文档契约 / 标准域引用对齐（默认）</option>
-                <option value="same_source_verified_names">同源库高置信度编码+名称一致时允许对齐</option>
-              </select>
-              <p class="field-hint">在审查重叠模式中，对同数据源内编码-名称一致率 ≥ 85% 的共享维度允许合并精确同名键，自动隔离同码异名冲突键。</p>
-            </div>
-
-            <template v-if="current.merge_nodes[selectedMergeIndex]!.merge_mode === 'merge_and_extract'">
-            <WorkflowNodeInputs
-              :key="selectedId" :node="current.merge_nodes[selectedMergeIndex]!" :prefix="`inspector-merge-${selectedMergeIndex}`"
-              :sources="sources" :tables-for-source="tablesForSource" :documents="documents" :locked="locked"
-              @update="editNodeInputs('merge', selectedMergeIndex, $event)" />
-            </template>
 
 
           </div>
@@ -1440,4 +1359,24 @@ function deduplicateUnitTables() {
 }
 .wf-bridge-banner strong { font-size: 13px; }
 .wf-bridge-banner .field-hint { margin: 4px 0 0; color: #1e3a8a; }
+.wf-merge-strategy-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #d1fae5;
+  background: #f0fdf4;
+}
+.wf-merge-strategy-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.wf-merge-strategy-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #334155;
+}
 </style>

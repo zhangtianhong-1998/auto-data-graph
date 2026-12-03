@@ -366,29 +366,17 @@ describe('拖拽式工作流编排、可替换本地向量服务与手动延迟�
     docChecks2[0]!.click() // uncheck doc_ab.md
     await nextTick()
 
-    // 2. 添加 1 个合并节点：自动把两个抽取节点重新路由汇聚到合并节点，并切换为「全节点合并抽取」
+    // 2. 添加 1 个合并节点：自动把两个抽取节点重新路由汇聚到合并节点，默认使用标准「本体层融合」策略且无冗余策略下拉框
     addButtons[1]!.click()
     await nextTick()
     expect(root.querySelectorAll('.wf-node-merge')).toHaveLength(1)
-    const modeSelect = root.querySelector<HTMLSelectElement>('#inspector-merge-mode-0')!
-    expect(modeSelect.value).toBe('overlap_review')
-    expect(modeSelect.querySelector('option[value="deterministic"]')).not.toBeNull()
-    modeSelect.value = 'merge_and_extract'
-    modeSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    await nextTick()
-    expect(root.textContent).toContain('合并后用模型补充跨分支关系')
-
-    root.querySelectorAll<HTMLInputElement>('.wf-inspector input[type=radio]')[1]!.click()
-    await nextTick()
-    root.querySelectorAll<HTMLInputElement>('.inspector-doc-list input')[1]!.click()
-    await nextTick()
-    root.querySelectorAll<HTMLInputElement>('.wf-inspector .source-box input')[0]!.click()
-    const budget = root.querySelector<HTMLInputElement>('#inspector-merge-0-calls')!
-    budget.value = '17'
-    budget.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(root.querySelector('#inspector-merge-mode-0')).toBeNull()
+    expect(root.querySelector('#inspector-merge-relation-fusion-0')).toBeNull()
+    expect(root.querySelector('#inspector-merge-cross-table-0')).toBeNull()
+    expect(root.querySelector('[data-testid="merge-standard-strategy"]')).not.toBeNull()
+    expect(root.textContent).toContain('本体层融合与跨分支关联')
     expect(root.querySelector('#merge-conflict-mode')).toBeNull()
     expect(root.querySelector('#merge-shared-types')).toBeNull()
-    await nextTick()
 
     button('保存工作流配置').click()
     await vi.waitFor(() => expect(requests.some(r => r.method === 'PUT' && r.url.endsWith('/config'))).toBe(true))
@@ -400,10 +388,7 @@ describe('拖拽式工作流编排、可替换本地向量服务与手动延迟�
     expect(config.workflow?.units[1]?.source_table_overrides.db1).toEqual(['dm.table_a', 'dm.table_c'])
     expect(config.workflow?.units[1]?.document_ids).toEqual(['files/f_2_doc_ac.md'])
     expect(config.workflow?.merge_nodes).toHaveLength(1)
-    expect(config.workflow?.merge_nodes?.[0]?.merge_mode).toBe('merge_and_extract')
-    expect(config.workflow?.merge_nodes?.[0]).toMatchObject({
-      max_calls: 17, document_ids: ['files/f_1_doc_ab.md'], source_table_overrides: { db1: ['dm.table_b', 'dm.table_c'] },
-    })
+    expect(config.workflow?.merge_nodes?.[0]?.merge_mode).toBe('ontology_merge')
     expect(config.workflow?.merge_policy).toBeUndefined()
     expect(config.workflow?.merge_nodes?.[0]?.merge_policy).toBeUndefined()
     expect(config.workflow?.edges?.map(e => [e.source, e.target])).toEqual([
@@ -842,7 +827,7 @@ describe('拖拽式工作流编排、可替换本地向量服务与手动延迟�
     expect(root.querySelector<HTMLInputElement>('#include-endpoint-variants')!.checked).toBe(false)
   })
 
-  it('在合并节点配置关系融合与跨表共享维度对齐策略并正确保存与重置', async () => {
+  it('合并节点统一使用最新本体层融合配置，自动规整并清理冗余策略字段', async () => {
     await mountReady()
     button('并行工作流').click()
     await vi.waitFor(() => expect(root.querySelector('.wf-canvas')).not.toBeNull())
@@ -853,62 +838,24 @@ describe('拖拽式工作流编排、可替换本地向量服务与手动延迟�
     addButtons[1]!.click()
     await nextTick()
 
-    const relSelect = root.querySelector<HTMLSelectElement>('#inspector-merge-relation-fusion-0')!
-    const crossSelect = root.querySelector<HTMLSelectElement>('#inspector-merge-cross-table-0')!
-    expect(relSelect.value).toBe('preserve')
-    expect(crossSelect.value).toBe('strict_contract')
+    const mergeCard = root.querySelector<HTMLElement>('.wf-node-merge')!
+    expect(mergeCard.textContent).toContain('本体融合')
+    expect(mergeCard.textContent).toContain('本体层融合 · 跨分支关联 · 单次物化')
+    expect(root.querySelector('[data-testid="merge-standard-strategy"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="merge-legacy-upgrade"]')).toBeNull()
+    expect(root.querySelector('#inspector-merge-mode-0')).toBeNull()
+    expect(root.querySelector('#inspector-merge-relation-fusion-0')).toBeNull()
+    expect(root.querySelector('#inspector-merge-cross-table-0')).toBeNull()
 
-    relSelect.value = 'coalesce_verified_hierarchy'
-    relSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    const labelInput = root.querySelector<HTMLInputElement>('#inspector-merge-label-0')!
+    labelInput.value = '经营主题本体融合'
+    labelInput.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
-    crossSelect.value = 'same_source_verified_names'
-    crossSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    await nextTick()
-
-    const mergeCard = root.querySelector('.wf-node-merge')!
-    expect(mergeCard.textContent).toContain('融合层级关系')
-    expect(mergeCard.textContent).toContain('同源跨表对齐')
 
     button('保存工作流配置').click()
     await vi.waitFor(() => expect(requests.some(r => r.method === 'PUT' && r.url.endsWith('/config'))).toBe(true))
-    expect(config.workflow?.merge_nodes?.[0]?.merge_policy).toEqual({
-      relation_fusion_mode: 'coalesce_verified_hierarchy',
-      cross_table_alignment_mode: 'same_source_verified_names',
-    })
-
-    // 等待保存后画布重新挂载并解锁，重新选中合并节点验证已持久化值
-    await vi.waitFor(() => expect(button('按表拆分直出').disabled).toBe(false))
-    const reloadedMergeCard = root.querySelector<HTMLElement>('.wf-node-merge')!
-    expect(reloadedMergeCard.textContent).toContain('融合层级关系')
-    expect(reloadedMergeCard.textContent).toContain('同源跨表对齐')
-    reloadedMergeCard.click()
-    await nextTick()
-
-    const relSelectAfter = root.querySelector<HTMLSelectElement>('#inspector-merge-relation-fusion-0')!
-    const crossSelectAfter = root.querySelector<HTMLSelectElement>('#inspector-merge-cross-table-0')!
-    expect(relSelectAfter.value).toBe('coalesce_verified_hierarchy')
-    expect(crossSelectAfter.value).toBe('same_source_verified_names')
-
-    // 切换为“融合同表已证实层级与同列普通关系”后芯片更新
-    relSelectAfter.value = 'coalesce_verified'
-    relSelectAfter.dispatchEvent(new Event('change', { bubbles: true }))
-    await nextTick()
-    expect(reloadedMergeCard.textContent).toContain('融合已证实关系')
-
-    // 重置回默认选项后应清空空的 merge_policy 对象，保持配置整洁
-    relSelectAfter.value = 'preserve'
-    relSelectAfter.dispatchEvent(new Event('change', { bubbles: true }))
-    await nextTick()
-    crossSelectAfter.value = 'strict_contract'
-    crossSelectAfter.dispatchEvent(new Event('change', { bubbles: true }))
-    await nextTick()
-    expect(reloadedMergeCard.textContent).not.toContain('融合层级关系')
-    expect(reloadedMergeCard.textContent).not.toContain('融合已证实关系')
-    expect(reloadedMergeCard.textContent).not.toContain('同源跨表对齐')
-
-    const putCount = requests.filter(r => r.method === 'PUT').length
-    button('保存工作流配置').click()
-    await vi.waitFor(() => expect(requests.filter(r => r.method === 'PUT').length).toBe(putCount + 1))
+    expect(config.workflow?.merge_nodes?.[0]?.label).toBe('经营主题本体融合')
+    expect(config.workflow?.merge_nodes?.[0]?.merge_mode).toBe('ontology_merge')
     expect(config.workflow?.merge_nodes?.[0]?.merge_policy).toBeUndefined()
   })
 
