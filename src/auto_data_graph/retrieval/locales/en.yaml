@@ -1,0 +1,88 @@
+# Pure English linguistic patterns for domain-agnostic retrieval.
+locale: en
+
+temporal_patterns:
+  - '\b(?:20|19)\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?\b'
+  - '\bQ[1-4]\s*(?:20|19)?\d{2}\b'
+  - '\b(?:last|past|recent)\s+\d+\s+(?:years?|months?|weeks?|days?|hours?|mins?|minutes?|seconds?)\b'
+  - '\b(?:this|last|next|current|previous)\s+(?:year|month|quarter|week|day|hour)\b'
+  - '\b(?:today|yesterday|ytd|mtd|qtd|monthly|yearly|quarterly|daily|hourly)\b'
+
+framing_patterns:
+  - '\b(?:please|could\s+you|show\s+me|tell\s+me|give\s+me|find|list|analyze|analyse|summarize|summarise|compare|check|inspect)\b'
+  - '\b(?:top\s*\d+|highest|lowest|best|worst|most|least|how\s+much|how\s+many|what\s+is|what\s+are|which\s+is|which\s+are)\b'
+  - '\b(?:trend|growth|ratio|percentage|breakdown|detail|details|overview|summary|status|performance|data|info|information|related\s+to)\b'
+
+drill_triggers:
+  - '\b(?:all|every|each|which|what|list\s+all|subordinate|child)\s+'
+
+inline_negation_patterns:
+  - '[（(]\s*(?:except(?:\s+for)?|excluding|exclude|without)[^）)\n]{1,36}[）)]'
+  - '\b(?:except(?:\s+for)?|excluding|exclude|without)\s+[^,.;!?\n()]{1,36}'
+
+standalone_negation_patterns:
+  - '^(?:except(?:\s+for)?|excluding|exclude|without)\s+.+$'
+
+negation_strip_prefix: '^(?:except(?:\s+for)?|excluding|exclude|without)\s+'
+negation_strip_suffix: ''
+
+hierarchy_question_patterns:
+  - pattern: '(?:(?:what\s+are\s+the|list\s+the|show\s+the|get\s+the)\s+)?direct\s+(children|parents|subordinates|superiors)\s+of\s+(.+?)\??$'
+    term_group: 2
+    direction_group: 1
+    children_token: 'children'
+    kind_group: 0
+
+kind_prefix_strip: '^(?:all|subordinate|child|parent|related)\s+'
+kind_suffix_strip: '\s+(?:type|kind|entity|category|object)$'
+
+edge_fillers_prefix: '(?:in|of|for|on|at|to|from|by|with|about|the|a|an)\s+'
+edge_fillers_suffix: '\s+(?:in|of|for|on|at|to|from|by|with)'
+trailing_conjunctions: ['and', 'or', 'of', 'in', 'on', 'at', 'for', 'with', 'from', 'to', 'by']
+single_char_noise: []
+stopwords:
+  - 'the'
+  - 'of'
+  - 'in'
+  - 'on'
+  - 'at'
+  - 'to'
+  - 'for'
+  - 'and'
+  - 'or'
+  - 'is'
+  - 'are'
+  - 'was'
+  - 'were'
+  - 'a'
+  - 'an'
+  - 'what'
+  - 'which'
+  - 'how'
+  - 'much'
+  - 'many'
+  - 'best'
+  - 'top'
+  - 'by'
+  - 'with'
+  - 'about'
+  - 'show'
+  - 'me'
+  - 'analyze'
+  - 'analysis'
+  - 'data'
+  - 'trend'
+  - 'growth'
+  - 'year'
+  - 'month'
+  - 'day'
+  - 'hour'
+  - 'this'
+  - 'last'
+  - 'all'
+  - 'every'
+
+slice_description_keywords: ['slice', 'sliced', 'breakdown', 'grouped by', 'dimension', 'filter', 'aggregated by']
+containment_description_keywords: ['contains', 'owns', 'includes', 'installed on', 'belongs to', 'part of', 'parent', 'child', 'subordinate']
+
+dimension_alias_groups: []

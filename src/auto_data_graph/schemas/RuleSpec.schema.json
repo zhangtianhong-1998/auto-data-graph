@@ -1,0 +1,1246 @@
+{
+  "$defs": {
+    "AttributeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "single_valued": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Single Valued",
+          "type": "object"
+        },
+        "multi_valued": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Multi Valued",
+          "type": "object"
+        },
+        "name_columns": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Additional columns for aliases or explicitly identified English names; values never participate in identity.",
+          "propertyNames": {
+            "enum": [
+              "alias",
+              "english_name"
+            ]
+          },
+          "title": "Name Columns",
+          "type": "object"
+        },
+        "excluded": {
+          "items": {
+            "$ref": "#/$defs/ExcludedColumn"
+          },
+          "title": "Excluded",
+          "type": "array"
+        }
+      },
+      "title": "AttributeSpec",
+      "type": "object"
+    },
+    "ConceptComponent": {
+      "additionalProperties": false,
+      "description": "One declared concept; definition identity is independent of row context.",
+      "properties": {
+        "role": {
+          "description": "Stable business role within this joint context, for example metric, product or channel; unique among components. This is not the column-role enum. Do not put row values or combined labels here. Role and definition_ref distinguish concept identities.",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Role",
+          "type": "string"
+        },
+        "entity_kind": {
+          "description": "Registered business type of this independent concept, distinct from the joint-context type. It must preserve the definition grain; a repeated name alone does not prove that two business definitions are the same.",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Entity Kind",
+          "type": "string"
+        },
+        "column": {
+          "description": "Issued column ID in an Agent proposal; authorized physical column name in a compiled rule. Prefer a separate concept column. This column supplies the concept value, not the identity of the full source row or path.",
+          "minLength": 1,
+          "title": "Column",
+          "type": "string"
+        },
+        "key_column": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Independent business-code column for this concept. When present, identity uses this code (nonempty string or finite number, preserving its scalar type) and column supplies only the label. Same labels with different codes remain different objects. Null retains the explicitly declared value identity.",
+          "title": "Key Column"
+        },
+        "namespace_columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Null inherits the joint-context namespaces. An explicit subset selects this concept identity scope; [] permits cross-context reuse only with scope_evidence_ref. Source support permissions still follow the original row context.",
+          "title": "Namespace Columns"
+        },
+        "scope_evidence_ref": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issued document section establishing the narrower concept identity namespace. Required whenever namespace_columns differs from the joint-context scope.",
+          "title": "Scope Evidence Ref"
+        },
+        "definition_ref": {
+          "description": "Issued definition-section reference exactly as doc_id@revision:section_id. It must define this concept and its grain; never use a bare name, invented reference or sample value. Different definitions must not share identity merely because labels match.",
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Definition Ref",
+          "type": "string"
+        },
+        "identity_domain": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional explicitly verified business-code domain shared with other entity rules. Requires key_column and identity_evidence; the same type, domain, namespace values and code then identify one object across tables. Null keeps definition-local identity.",
+          "title": "Identity Domain"
+        },
+        "identity_evidence": {
+          "description": "Issued document-section references proving this code belongs to identity_domain. Equal labels or overlapping codes alone do not establish a common code domain.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Identity Evidence",
+          "type": "array"
+        },
+        "relation": {
+          "description": "Registered relation from the joint-context entity to this concept type; unique among components so each outgoing relation identifies exactly one role. Preserve the source item binding so separate product and channel edges do not invent combinations.",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Relation",
+          "type": "string"
+        },
+        "delimiter": {
+          "anyOf": [
+            {
+              "maxLength": 8,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Null for a separate concept column. Otherwise the exact literal separator explicitly supported by the cited document, never guessed from punctuation. Declare position and segment_count together. No regex, trimming or implicit fallback is applied.",
+          "title": "Delimiter"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Zero-based segment position established by the cited definition. Required only with delimiter and segment_count; must be smaller than segment_count. Null for a separate column.",
+          "title": "Position"
+        },
+        "segment_count": {
+          "anyOf": [
+            {
+              "maximum": 16,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exact total number of segments established by the cited document. Every projected value must have this count and nonempty segments; mismatches fail validation instead of guessing a different split. Null for a separate concept column.",
+          "title": "Segment Count"
+        }
+      },
+      "required": [
+        "role",
+        "entity_kind",
+        "column",
+        "definition_ref",
+        "relation"
+      ],
+      "title": "ConceptComponent",
+      "type": "object"
+    },
+    "ConceptMappingSpec": {
+      "additionalProperties": false,
+      "description": "Explicit semantic declaration, never inferred from punctuation alone.",
+      "properties": {
+        "evidence_ref": {
+          "description": "Issued document version exactly as doc_id@revision, without section suffix. The document must support decomposing this source into independent concepts and retaining their joint binding; any delimiter, segment order and grain require explicit evidence. The reference alone grants no semantic approval and must remain a rule dependency.",
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Evidence Ref",
+          "type": "string"
+        },
+        "components": {
+          "description": "Independent concepts assigned together by one source-item context. Each component needs its own role, definition and permitted context-to-concept relation. Do not encode the whole product/channel/metric combination as a single concept identity.",
+          "items": {
+            "$ref": "#/$defs/ConceptComponent"
+          },
+          "maxItems": 16,
+          "minItems": 2,
+          "title": "Components",
+          "type": "array"
+        }
+      },
+      "required": [
+        "evidence_ref",
+        "components"
+      ],
+      "title": "ConceptMappingSpec",
+      "type": "object"
+    },
+    "Coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "default": "full",
+          "enum": [
+            "full",
+            "partition",
+            "sampled"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "partitions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Partitions",
+          "type": "array"
+        },
+        "rows_scanned": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Scanned"
+        },
+        "entities": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entities"
+        },
+        "consistent": {
+          "default": false,
+          "title": "Consistent",
+          "type": "boolean"
+        }
+      },
+      "title": "Coverage",
+      "type": "object"
+    },
+    "Dependencies": {
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "default": "",
+          "title": "Schema",
+          "type": "string"
+        },
+        "documents": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Documents",
+          "type": "array"
+        },
+        "identity_policy": {
+          "default": "identity_v1",
+          "title": "Identity Policy",
+          "type": "string"
+        },
+        "operator_version": {
+          "default": "1",
+          "title": "Operator Version",
+          "type": "string"
+        }
+      },
+      "title": "Dependencies",
+      "type": "object"
+    },
+    "EntityTypeDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "title": "EntityTypeDefinition",
+      "type": "object"
+    },
+    "ExcludedColumn": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "title": "Column",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "reason"
+      ],
+      "title": "ExcludedColumn",
+      "type": "object"
+    },
+    "HierarchySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "levels": {
+          "items": {
+            "$ref": "#/$defs/LevelSpec"
+          },
+          "title": "Levels",
+          "type": "array"
+        },
+        "parent_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Column"
+        },
+        "taxonomy": {
+          "default": "",
+          "title": "Taxonomy",
+          "type": "string"
+        },
+        "allow_dag": {
+          "default": false,
+          "title": "Allow Dag",
+          "type": "boolean"
+        },
+        "fill_semantics_confirmed": {
+          "default": false,
+          "title": "Fill Semantics Confirmed",
+          "type": "boolean"
+        },
+        "order_evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Order Evidence",
+          "type": "array"
+        },
+        "gap_policy": {
+          "const": "split",
+          "default": "split",
+          "title": "Gap Policy",
+          "type": "string"
+        },
+        "position_semantics": {
+          "anyOf": [
+            {
+              "enum": [
+                "ordinal_slots",
+                "ordered_slots"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Position Semantics"
+        },
+        "position_evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Position Evidence",
+          "type": "array"
+        },
+        "context_qualifiers": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Context Qualifiers",
+          "type": "object"
+        },
+        "semantic_levels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Semantic Levels",
+          "type": "object"
+        }
+      },
+      "title": "HierarchySpec",
+      "type": "object"
+    },
+    "IdentitySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "key_columns": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Key Columns",
+          "type": "array"
+        },
+        "entity_kind": {
+          "default": "ReportItem",
+          "title": "Entity Kind",
+          "type": "string"
+        },
+        "semantic_resolution": {
+          "default": "source_scoped",
+          "enum": [
+            "source_scoped",
+            "verified_definition_registry",
+            "verified_identity_domain"
+          ],
+          "title": "Semantic Resolution",
+          "type": "string"
+        },
+        "semantic_key_columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Semantic Key Columns",
+          "type": "array"
+        },
+        "semantic_namespace": {
+          "default": "",
+          "title": "Semantic Namespace",
+          "type": "string"
+        },
+        "level_policy": {
+          "default": "not_applicable",
+          "enum": [
+            "not_applicable",
+            "code_with_fill_merge",
+            "level_qualified",
+            "relative_path"
+          ],
+          "title": "Level Policy",
+          "type": "string"
+        },
+        "identity_domain": {
+          "default": "",
+          "title": "Identity Domain",
+          "type": "string"
+        },
+        "identity_evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Identity Evidence",
+          "type": "array"
+        },
+        "attribute_evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Attribute Evidence",
+          "type": "array"
+        },
+        "identity_scope": {
+          "default": "namespace_local",
+          "enum": [
+            "namespace_local",
+            "domain_global"
+          ],
+          "title": "Identity Scope",
+          "type": "string"
+        },
+        "global_scope_evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Global Scope Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key_columns"
+      ],
+      "title": "IdentitySpec",
+      "type": "object"
+    },
+    "LevelSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "exclusiveMinimum": 0,
+          "title": "Level",
+          "type": "integer"
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "aliases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Aliases",
+          "type": "array"
+        }
+      },
+      "required": [
+        "level",
+        "code"
+      ],
+      "title": "LevelSpec",
+      "type": "object"
+    },
+    "OperatorSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "title": "Op",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": true,
+          "title": "Args",
+          "type": "object"
+        },
+        "output": {
+          "default": "",
+          "title": "Output",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "title": "OperatorSpec",
+      "type": "object"
+    },
+    "PropertyDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "value_type": {
+          "default": "string",
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean"
+          ],
+          "title": "Value Type",
+          "type": "string"
+        },
+        "entity_kinds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Entity Kinds",
+          "type": "array"
+        },
+        "multi_valued": {
+          "default": false,
+          "title": "Multi Valued",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "entity_kinds"
+      ],
+      "title": "PropertyDefinition",
+      "type": "object"
+    },
+    "RelationDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "source_kinds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Source Kinds",
+          "type": "array"
+        },
+        "target_kinds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Target Kinds",
+          "type": "array"
+        },
+        "allow_self_links": {
+          "default": false,
+          "description": "Whether an object may relate to itself. False unless explicitly permitted by the business meaning and independently reviewed; matching endpoint values alone never grant this permission.",
+          "title": "Allow Self Links",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "source_kinds",
+        "target_kinds"
+      ],
+      "title": "RelationDefinition",
+      "type": "object"
+    },
+    "RelationSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "source_rule_id": {
+          "title": "Source Rule Id",
+          "type": "string"
+        },
+        "target_rule_id": {
+          "title": "Target Rule Id",
+          "type": "string"
+        },
+        "source_columns": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Source Columns",
+          "type": "array"
+        },
+        "target_columns": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Target Columns",
+          "type": "array"
+        },
+        "source_level": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Level"
+        },
+        "target_level": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Level"
+        },
+        "require_full_coverage": {
+          "default": false,
+          "title": "Require Full Coverage",
+          "type": "boolean"
+        },
+        "relation": {
+          "default": "verified_reference",
+          "title": "Relation",
+          "type": "string"
+        },
+        "qualifiers": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Qualifiers",
+          "type": "object"
+        },
+        "source_json_array_columns": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1,
+          "title": "Source Json Array Columns",
+          "type": "array"
+        },
+        "target_json_array_columns": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1,
+          "title": "Target Json Array Columns",
+          "type": "array"
+        },
+        "max_array_elements": {
+          "default": 256,
+          "exclusiveMinimum": 0,
+          "maximum": 4096,
+          "title": "Max Array Elements",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_rule_id",
+        "target_rule_id",
+        "source_columns",
+        "target_columns"
+      ],
+      "title": "RelationSpec",
+      "type": "object"
+    },
+    "RuleBudget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_db_cu": {
+          "default": 40,
+          "exclusiveMinimum": 0,
+          "title": "Max Db Cu",
+          "type": "number"
+        },
+        "max_rows_returned": {
+          "default": 20000,
+          "exclusiveMinimum": 0,
+          "title": "Max Rows Returned",
+          "type": "integer"
+        },
+        "max_seconds": {
+          "default": 120,
+          "exclusiveMinimum": 0,
+          "title": "Max Seconds",
+          "type": "number"
+        }
+      },
+      "title": "RuleBudget",
+      "type": "object"
+    },
+    "RuleEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "hypothesis": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hypothesis"
+        },
+        "document": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Document",
+          "type": "array"
+        },
+        "probe_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Probe Refs",
+          "type": "array"
+        },
+        "semantic_basis": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Semantic Basis",
+          "type": "array"
+        },
+        "origin": {
+          "default": "user_rule",
+          "enum": [
+            "user_rule",
+            "discovery"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "semantic_decision": {
+          "default": "unreviewed",
+          "enum": [
+            "unreviewed",
+            "explicit_declaration",
+            "model_review"
+          ],
+          "title": "Semantic Decision",
+          "type": "string"
+        },
+        "semantic_status": {
+          "default": "unresolved",
+          "enum": [
+            "supported",
+            "refuted",
+            "unresolved"
+          ],
+          "title": "Semantic Status",
+          "type": "string"
+        },
+        "reviewed_context_refs": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "title": "Reviewed Context Refs",
+          "type": "array"
+        },
+        "refuting_refs": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "title": "Refuting Refs",
+          "type": "array"
+        },
+        "conditions_satisfied": {
+          "default": false,
+          "title": "Conditions Satisfied",
+          "type": "boolean"
+        }
+      },
+      "title": "RuleEvidence",
+      "type": "object"
+    },
+    "ScopeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "namespaces": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Namespaces",
+          "type": "array"
+        },
+        "predicate": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Predicate"
+        },
+        "partition_by": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Partition By",
+          "type": "array"
+        }
+      },
+      "title": "ScopeSpec",
+      "type": "object"
+    },
+    "SemanticSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_types": {
+          "items": {
+            "$ref": "#/$defs/EntityTypeDefinition"
+          },
+          "maxItems": 64,
+          "title": "Entity Types",
+          "type": "array"
+        },
+        "properties": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PropertyDefinition"
+          },
+          "maxItems": 256,
+          "title": "Properties"
+        },
+        "relations": {
+          "items": {
+            "$ref": "#/$defs/RelationDefinition"
+          },
+          "maxItems": 128,
+          "title": "Relations",
+          "type": "array"
+        }
+      },
+      "title": "SemanticSchema",
+      "type": "object"
+    },
+    "SourceRef": {
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        },
+        "schema": {
+          "default": "public",
+          "title": "Schema",
+          "type": "string"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "table"
+      ],
+      "title": "SourceRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "rule_id": {
+      "title": "Rule Id",
+      "type": "string"
+    },
+    "revision": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "kind": {
+      "enum": [
+        "column_group_entity",
+        "wide_hierarchy",
+        "long_hierarchy",
+        "reference",
+        "concept_mapping"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "goal_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Goal Refs",
+      "type": "array"
+    },
+    "semantic_schema": {
+      "$ref": "#/$defs/SemanticSchema"
+    },
+    "source": {
+      "$ref": "#/$defs/SourceRef"
+    },
+    "scope": {
+      "$ref": "#/$defs/ScopeSpec"
+    },
+    "identity": {
+      "$ref": "#/$defs/IdentitySpec"
+    },
+    "attributes": {
+      "$ref": "#/$defs/AttributeSpec"
+    },
+    "hierarchy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HierarchySpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "relation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RelationSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "concept_mapping": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConceptMappingSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "normalization": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": "Normalization",
+      "type": "object"
+    },
+    "operators": {
+      "items": {
+        "$ref": "#/$defs/OperatorSpec"
+      },
+      "title": "Operators",
+      "type": "array"
+    },
+    "required_capabilities": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Required Capabilities",
+      "type": "array"
+    },
+    "dependencies": {
+      "$ref": "#/$defs/Dependencies"
+    },
+    "status": {
+      "default": "draft",
+      "enum": [
+        "draft",
+        "validated",
+        "canary_checked",
+        "published",
+        "deprecated",
+        "rolled_back"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "validation_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Validation Ref"
+    },
+    "coverage": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "evidence": {
+      "$ref": "#/$defs/RuleEvidence"
+    },
+    "budget": {
+      "$ref": "#/$defs/RuleBudget"
+    },
+    "publish": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": "Publish",
+      "type": "object"
+    },
+    "stale_when": {
+      "additionalProperties": {
+        "type": "boolean"
+      },
+      "title": "Stale When",
+      "type": "object"
+    },
+    "errors": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Errors",
+      "type": "object"
+    }
+  },
+  "required": [
+    "rule_id",
+    "kind",
+    "source",
+    "identity"
+  ],
+  "title": "RuleSpec",
+  "type": "object"
+}

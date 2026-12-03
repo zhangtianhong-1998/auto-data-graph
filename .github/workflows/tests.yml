@@ -1,0 +1,97 @@
+name: Cross-platform tests
+
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    # Run 41374038459: Windows 3.11 reached 86% after 32 minutes of tests,
+    # then hit the 35-minute job limit. Include install/preflight/cleanup time
+    # and runner variability without skipping tests or weakening SQLite writes.
+    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 60 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.13'
+          - os: macos-latest
+            python: '3.13'
+          - os: windows-latest
+            python: '3.13'
+          - os: windows-latest
+            python: '3.11'
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install project and test dependencies
+        run: python -m pip install -e ".[test]"
+      - name: Check dependency compatibility
+        run: python -m pip check
+      - name: Check credential retention lifecycle
+        run: python -m pytest -q src/auto_data_graph/tests/test_web_credentials.py
+      - name: Check construction persistence and source safety
+        run: python -m pytest -q src/auto_data_graph/tests/test_graph_yaml_workspace.py src/auto_data_graph/tests/test_graph_construction_executor.py src/auto_data_graph/tests/test_construction_process_lifecycle.py src/auto_data_graph/tests/test_construction_publication_lifecycle.py src/auto_data_graph/tests/test_construction_entrypoints.py src/auto_data_graph/tests/test_web_execution.py
+      - name: Check identity semantics with positive and negative evidence
+        run: python -m pytest -q scripts/acceptance/test_identity_contract_semantics.py
+      - name: Run complete test suite
+        # End a stalled suite before the job deadline, leaving cleanup time.
+        timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 55 || 17 }}
+        run: python -m pytest -q --durations=15 -o faulthandler_timeout=90
+
+  agent-runtime:
+    name: Native Agent / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PYTHONUTF8: '1'
+      AUTO_DATA_GRAPH_TEST_HARNESS: '1'
+    steps:
+      - name: Enable long checkout paths on Windows
+        if: runner.os == 'Windows'
+        run: git config --system core.longpaths true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --global pnpm@11.28.5
+      - run: python -m pip install -e ".[test-harness]"
+      - name: Install locked kernel and persistence support
+        run: python scripts/bootstrap_harness.py
+      - name: Exercise actual kernel with loopback model only
+        run: python -m pytest -q src/auto_data_graph/tests/test_construction_harness.py src/auto_data_graph/tests/test_construction_harness_integration.py src/auto_data_graph/tests/test_construction_mcp_native_deadline.py src/auto_data_graph/tests/test_web_model_settings_runtime.py
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: src/workbench/package-lock.json
+      - run: npm --prefix src/workbench ci
+      - run: npm --prefix src/workbench test
+      - run: npm --prefix src/workbench run build

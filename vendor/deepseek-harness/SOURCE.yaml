@@ -1,0 +1,50 @@
+schema_version: 1
+component: DeepSeek Harness
+upstream_repository: https://github.com/deepseek-ai/deepseek-harness
+upstream_tag: dsh-v0.2.3-alpha.3
+source_revision: 841f76d3c51966375ebed9b25512ebce4ac02079
+source_worktree_clean: true
+license: MIT
+license_files:
+- LICENSE
+- THIRD_PARTY_NOTICES.md
+- vendor/README.md
+copied_files: 17722
+copied_file_bytes: 138698944
+excluded_files: 6817
+source_tree_sha256: ca848210f0e9b21239ad306358c295947c73ec92ebfd3f36a20a938f602e2f70
+files_manifest:
+  path: SOURCE_FILES.yaml
+  sha256: ceb15e00004fb8568bb57abf00ef50f2cbc9d76d069b94116dc713cfa9309e1e
+exclusions_manifest:
+  path: SOURCE_EXCLUSIONS.yaml
+  sha256: 52729ecdc4c38e8fa56703bf0e8f823ac2b3ec7c476e283b6b75480c68379ac7
+integration:
+  python_sdk: python/sdk/src/deepseek_harness
+  runtime_source_entry: apps/cli/src/bin.ts
+  runtime_package_script: pnpm dsh
+  runtime_binary_included: false
+  node_modules_included: false
+  node_requirement: ^24.22.3 || >=26.13.1
+  package_manager: pnpm@11.28.5
+  build_lock: pnpm-lock.yaml
+validation:
+  source_copy_integrity: passed
+  workspace_dependency_paths: passed
+  source_runtime_build: native_system_built
+  cross_platform_runtime: not_run
+  real_model_discovery: not_run
+  workspace_dependency_references: 7881
+  workspace_named_manifests: 480
+  profile_source_smoke: passed
+  full_desktop_distribution_build: not_run
+  source_smoke_scope: Actual vendored SDK and source runtime; local loopback gateway
+    tests with domain tool execution. No external model call.
+notes:
+- Original source files and modes are preserved. Integration provenance manifests and VENDOR_README.md
+  are additions.
+- Recorded sessions, agent notes, dataset/binary fixtures and documentation/test images
+  are excluded; full upstream snapshot and documentation image gates cannot be claimed.
+- Runtime UI assets outside docs/tests remain where needed by source builds.
+- The vendored source runtime was upgraded to dsh-v0.2.3-alpha.3; run scripts/bootstrap_harness.py
+  to install locked dependencies and build the host native addon.

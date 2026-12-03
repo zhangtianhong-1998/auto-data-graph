@@ -1,0 +1,17 @@
+# Opt-in legacy business-analytics compatibility lexicon (DEFAULT OFF).
+# Enable only for pre-migration BI graphs via RetrievalConfig / legacy_domain_compat=True
+# or AUTO_DATA_GRAPH_LEGACY_DOMAIN_COMPAT=1.
+locale: compat_business_analytics
+
+temporal_patterns:
+  - '\bFY\s*(?:20|19)?\d{2}\b'
+  - '(?:本财年|上财年|下财年)'
+
+framing_patterns:
+  - '(?:卖得最好|卖的最好|销量最高)'
+
+kind_prefix_strip: '^(?:企业|集团|标准|区域)'
+kind_suffix_strip: '(?:[一二三四五1-5]级)?(?:业务部|维度轴|维度|指标项|指标|架构|口径|明细)$'
+
+admin_suffix_chars: ['区', '省', '市', '县', '部', '处']
+single_char_noise: ['区', '部', '处', '市', '省', '县']

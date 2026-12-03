@@ -1,0 +1,2206 @@
+{
+  "$defs": {
+    "EmbeddingConfig": {
+      "additionalProperties": false,
+      "description": "Configurable, replaceable semantic embedding service for subgraph retrieval.",
+      "properties": {
+        "provider": {
+          "default": "none",
+          "enum": [
+            "none",
+            "openai_compatible"
+          ],
+          "title": "Provider",
+          "type": "string"
+        },
+        "base_url": {
+          "default": "",
+          "title": "Base Url",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        },
+        "api_key": {
+          "anyOf": [
+            {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Key"
+        },
+        "api_key_env": {
+          "default": "AUTO_DATA_GRAPH_EMBEDDING_API_KEY",
+          "title": "Api Key Env",
+          "type": "string"
+        },
+        "allow_insecure_http": {
+          "default": false,
+          "title": "Allow Insecure Http",
+          "type": "boolean"
+        },
+        "timeout_seconds": {
+          "default": 120.0,
+          "exclusiveMinimum": 0,
+          "title": "Timeout Seconds",
+          "type": "number"
+        },
+        "batch_size": {
+          "default": 32,
+          "maximum": 512,
+          "minimum": 1,
+          "title": "Batch Size",
+          "type": "integer"
+        },
+        "dimensions": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional vector dimension; auto-detected when null (e.g. 1024 for Qwen3-Embedding-0.6B).",
+          "title": "Dimensions"
+        },
+        "query_instruction": {
+          "default": "",
+          "description": "Optional instruction prefix prepended only to retrieval queries (e.g. Qwen3-Embedding Instruct format).",
+          "maxLength": 1000,
+          "title": "Query Instruction",
+          "type": "string"
+        }
+      },
+      "title": "EmbeddingConfig",
+      "type": "object"
+    },
+    "EntityFusionRule": {
+      "additionalProperties": false,
+      "description": "Explicit cross-source identity mapping; never infer identity from labels.",
+      "properties": {
+        "entity_type": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Entity Type",
+          "type": "string"
+        },
+        "canonical_type": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Canonical Type",
+          "type": "string"
+        },
+        "identity_domain": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Identity Domain",
+          "type": "string"
+        },
+        "key_mapping": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Canonical identity key name -> existing node identity key name. Every identity key must be mapped; dropping keys is forbidden.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "title": "Key Mapping",
+          "type": "object"
+        },
+        "key_normalizers": {
+          "additionalProperties": {
+            "items": {
+              "enum": [
+                "trim",
+                "casefold",
+                "nfkc"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxProperties": 32,
+          "title": "Key Normalizers",
+          "type": "object"
+        },
+        "property_aliases": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Existing property name -> canonical property name. Use source_id.schema.table.property for a table-specific mapping. Units and meaning must already agree.",
+          "maxProperties": 128,
+          "title": "Property Aliases",
+          "type": "object"
+        },
+        "property_normalizers": {
+          "additionalProperties": {
+            "items": {
+              "enum": [
+                "trim",
+                "casefold",
+                "nfkc"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxProperties": 128,
+          "title": "Property Normalizers",
+          "type": "object"
+        },
+        "source_bindings": {
+          "description": "Optional approved tables and complete physical keys for this rule.",
+          "items": {
+            "$ref": "#/$defs/FusionSourceBinding"
+          },
+          "maxItems": 512,
+          "title": "Source Bindings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "entity_type",
+        "canonical_type",
+        "identity_domain",
+        "key_mapping"
+      ],
+      "title": "EntityFusionRule",
+      "type": "object"
+    },
+    "EntityTypeDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "title": "EntityTypeDefinition",
+      "type": "object"
+    },
+    "ExtractionGoal": {
+      "additionalProperties": false,
+      "description": "Operator intent and output scope; these never grant source permissions.",
+      "properties": {
+        "target": {
+          "const": "graph",
+          "default": "graph",
+          "title": "Target",
+          "type": "string"
+        },
+        "goal_id": {
+          "default": "user_graph",
+          "title": "Goal Id",
+          "type": "string"
+        },
+        "purpose": {
+          "default": "根据用户目的，从授权数据和材料中发现相关对象、属性及关系并构建图谱。",
+          "maxLength": 4000,
+          "title": "Purpose",
+          "type": "string"
+        },
+        "include": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Include",
+          "type": "array"
+        },
+        "exclude": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Exclude",
+          "type": "array"
+        },
+        "discovery_guidance": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Discovery Guidance",
+          "type": "array"
+        },
+        "runtime_guidance": {
+          "items": {
+            "$ref": "#/$defs/RuntimeGuidance"
+          },
+          "maxItems": 16,
+          "title": "Runtime Guidance",
+          "type": "array"
+        },
+        "entity_kinds": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Entity Kinds",
+          "type": "array"
+        },
+        "relation_kinds": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 128,
+          "title": "Relation Kinds",
+          "type": "array"
+        },
+        "source_scope": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Scope",
+          "type": "array"
+        },
+        "excluded_columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Columns",
+          "type": "array"
+        },
+        "evidence_only_columns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Only Columns",
+          "type": "array"
+        },
+        "observation_values": {
+          "default": false,
+          "title": "Observation Values",
+          "type": "boolean"
+        },
+        "semantic_schema": {
+          "$ref": "#/$defs/SemanticSchema"
+        }
+      },
+      "title": "ExtractionGoal",
+      "type": "object"
+    },
+    "FusionPolicyConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "label_conflict_policy": {
+          "default": "retain_variants",
+          "enum": [
+            "retain_variants",
+            "quarantine",
+            "strict"
+          ],
+          "title": "Label Conflict Policy",
+          "type": "string"
+        },
+        "entity_rules": {
+          "items": {
+            "$ref": "#/$defs/EntityFusionRule"
+          },
+          "maxItems": 128,
+          "title": "Entity Rules",
+          "type": "array"
+        }
+      },
+      "title": "FusionPolicyConfig",
+      "type": "object"
+    },
+    "FusionSourceBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "schema": {
+          "minLength": 1,
+          "title": "Schema",
+          "type": "string"
+        },
+        "table": {
+          "minLength": 1,
+          "title": "Table",
+          "type": "string"
+        },
+        "key_columns": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Existing logical identity key name to the physical column in this table.",
+          "maxProperties": 32,
+          "minProperties": 1,
+          "title": "Key Columns",
+          "type": "object"
+        }
+      },
+      "required": [
+        "source_id",
+        "schema",
+        "table",
+        "key_columns"
+      ],
+      "title": "FusionSourceBinding",
+      "type": "object"
+    },
+    "GraphScopeBinding": {
+      "additionalProperties": false,
+      "description": "Operator-owned visibility mapping; never accepted from an Agent draft.",
+      "properties": {
+        "source_id": {
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "schema": {
+          "default": "public",
+          "title": "Schema",
+          "type": "string"
+        },
+        "table": {
+          "minLength": 1,
+          "title": "Table",
+          "type": "string"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Columns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "source_id",
+        "table"
+      ],
+      "title": "GraphScopeBinding",
+      "type": "object"
+    },
+    "InheritedGraphRef": {
+      "additionalProperties": false,
+      "description": "Explicit cross-project graph inheritance reference, independent of isolation_domain.",
+      "properties": {
+        "inherit_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+          "title": "Inherit Id",
+          "type": "string"
+        },
+        "source_project_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Project Id"
+        },
+        "snapshot_path": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snapshot Path"
+        },
+        "expected_graph_digest": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Graph Digest"
+        },
+        "allowed_scopes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "title": "Allowed Scopes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "inherit_id"
+      ],
+      "title": "InheritedGraphRef",
+      "type": "object"
+    },
+    "MergePolicyConfig": {
+      "additionalProperties": false,
+      "description": "Deterministic safety rules for merging parallel unit and inherited graphs.",
+      "properties": {
+        "verified_projection_rules": {
+          "items": {
+            "$ref": "#/$defs/VerifiedProjectionRule"
+          },
+          "title": "Verified Projection Rules",
+          "type": "array"
+        },
+        "reviewed_key_pairs": {
+          "items": {
+            "$ref": "#/$defs/ReviewedKeyPairRule"
+          },
+          "maxItems": 64,
+          "title": "Reviewed Key Pairs",
+          "type": "array"
+        },
+        "authority_sources": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Authority Sources",
+          "type": "array"
+        },
+        "conflict_mode": {
+          "default": "quarantine",
+          "enum": [
+            "strict",
+            "quarantine"
+          ],
+          "title": "Conflict Mode",
+          "type": "string"
+        },
+        "shared_identity_domains": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxProperties": 128,
+          "title": "Shared Identity Domains",
+          "type": "object"
+        },
+        "shared_entity_types": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "title": "Shared Entity Types",
+          "type": "array"
+        },
+        "emit_alignment_candidates": {
+          "default": true,
+          "title": "Emit Alignment Candidates",
+          "type": "boolean"
+        },
+        "relation_fusion_mode": {
+          "default": "preserve",
+          "description": "Controls whether verified equivalent relations between already-merged endpoints are coalesced into one canonical relation while preserving all supports, scopes, and endpoint origins.",
+          "enum": [
+            "preserve",
+            "coalesce_verified_hierarchy",
+            "coalesce_verified"
+          ],
+          "title": "Relation Fusion Mode",
+          "type": "string"
+        },
+        "cross_table_alignment_mode": {
+          "default": "strict_contract",
+          "description": "Controls whether model-proposed cross-table alignments require a shared document/registry contract ('strict_contract') or may also verify high-precision verbatim code+name agreement across tables of the same source_id ('same_source_verified_names').",
+          "enum": [
+            "strict_contract",
+            "same_source_verified_names"
+          ],
+          "title": "Cross Table Alignment Mode",
+          "type": "string"
+        },
+        "fusion_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FusionPolicyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Explicit versioned fusion rules. Null preserves legacy low-level merge behavior; workflow execution inherits the project policy."
+        }
+      },
+      "title": "MergePolicyConfig",
+      "type": "object"
+    },
+    "ModelConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "disabled",
+          "enum": [
+            "disabled",
+            "metadata_only",
+            "in_environment",
+            "approved_external"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "base_url": {
+          "default": "",
+          "title": "Base Url",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        },
+        "response_format": {
+          "default": "json_schema",
+          "enum": [
+            "json_schema",
+            "json_object"
+          ],
+          "title": "Response Format",
+          "type": "string"
+        },
+        "api_key": {
+          "anyOf": [
+            {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Key"
+        },
+        "api_key_env": {
+          "default": "AUTO_DATA_GRAPH_API_KEY",
+          "title": "Api Key Env",
+          "type": "string"
+        },
+        "stream": {
+          "default": false,
+          "title": "Stream",
+          "type": "boolean"
+        },
+        "stream_options_include_usage": {
+          "default": true,
+          "title": "Stream Options Include Usage",
+          "type": "boolean"
+        },
+        "allow_insecure_http": {
+          "default": false,
+          "title": "Allow Insecure Http",
+          "type": "boolean"
+        },
+        "max_calls": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 2000,
+          "title": "Max Calls"
+        },
+        "max_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Legacy cumulative-token setting retained for configuration migration; Harness budgets physical calls and wall time.",
+          "title": "Max Tokens"
+        },
+        "max_discovery_steps": {
+          "default": 16,
+          "description": "Legacy per-table setting, accepted when reading old configurations; not used by Harness.",
+          "maximum": 32,
+          "minimum": 1,
+          "title": "Max Discovery Steps",
+          "type": "integer"
+        },
+        "max_tool_calls": {
+          "default": 16,
+          "description": "Legacy source-tool allowance; not used by Harness.",
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Tool Calls",
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "default": 800,
+          "exclusiveMinimum": 0,
+          "title": "Timeout Seconds",
+          "type": "number"
+        },
+        "output_token_field": {
+          "anyOf": [
+            {
+              "enum": [
+                "max_tokens",
+                "max_completion_tokens"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Token Field"
+        },
+        "max_output_tokens": {
+          "default": 65536,
+          "exclusiveMinimum": 0,
+          "title": "Max Output Tokens",
+          "type": "integer"
+        },
+        "max_prompt_bytes": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Legacy request-byte guard retained for configuration migration; not applied by Harness.",
+          "title": "Max Prompt Bytes"
+        },
+        "max_prompt_tokens": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 1048576,
+          "description": "Optional estimated input token cap, including tool schemas; independent of byte limits.",
+          "title": "Max Prompt Tokens"
+        },
+        "context_window_tokens": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional combined input/output token window; max_output_tokens is reserved from it.",
+          "title": "Context Window Tokens"
+        },
+        "working_context_tokens": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Legacy soft-window setting retained for configuration migration; not applied by Harness. DSH manages automatic compaction natively at its default 80% threshold.",
+          "title": "Working Context Tokens"
+        },
+        "max_response_bytes": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Legacy response-byte guard retained for configuration migration; not applied by Harness.",
+          "title": "Max Response Bytes"
+        },
+        "retries": {
+          "anyOf": [
+            {
+              "maximum": 5,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional model-request retry override; null uses the native DSH retry policy (5 retries with exponential backoff).",
+          "title": "Retries"
+        }
+      },
+      "title": "ModelConfig",
+      "type": "object"
+    },
+    "ProjectionBinding": {
+      "additionalProperties": false,
+      "description": "A model can select only an issued member, source and incident relation role.",
+      "properties": {
+        "contributor_id": {
+          "minLength": 1,
+          "title": "Contributor Id",
+          "type": "string"
+        },
+        "graph_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Graph Digest",
+          "type": "string"
+        },
+        "entity_type": {
+          "minLength": 1,
+          "title": "Entity Type",
+          "type": "string"
+        },
+        "source_id": {
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "schema_name": {
+          "minLength": 1,
+          "title": "Schema Name",
+          "type": "string"
+        },
+        "table": {
+          "minLength": 1,
+          "title": "Table",
+          "type": "string"
+        },
+        "key_columns": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Key Columns",
+          "type": "array"
+        },
+        "relation_type": {
+          "minLength": 1,
+          "title": "Relation Type",
+          "type": "string"
+        },
+        "end": {
+          "enum": [
+            "source",
+            "target"
+          ],
+          "title": "End",
+          "type": "string"
+        },
+        "opposite_key_columns": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Opposite Key Columns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "contributor_id",
+        "graph_digest",
+        "entity_type",
+        "source_id",
+        "schema_name",
+        "table",
+        "key_columns",
+        "relation_type",
+        "end",
+        "opposite_key_columns"
+      ],
+      "title": "ProjectionBinding",
+      "type": "object"
+    },
+    "PropertyDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "value_type": {
+          "default": "string",
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean"
+          ],
+          "title": "Value Type",
+          "type": "string"
+        },
+        "entity_kinds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Entity Kinds",
+          "type": "array"
+        },
+        "multi_valued": {
+          "default": false,
+          "title": "Multi Valued",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "entity_kinds"
+      ],
+      "title": "PropertyDefinition",
+      "type": "object"
+    },
+    "QueryLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "max_batch_rows": {
+          "default": 5000,
+          "exclusiveMinimum": 0,
+          "title": "Max Batch Rows",
+          "type": "integer"
+        },
+        "max_batch_bytes": {
+          "default": 65536,
+          "exclusiveMinimum": 0,
+          "title": "Max Batch Bytes",
+          "type": "integer"
+        },
+        "max_result_rows": {
+          "default": 20000,
+          "exclusiveMinimum": 0,
+          "title": "Max Result Rows",
+          "type": "integer"
+        },
+        "max_result_bytes": {
+          "default": 16777216,
+          "exclusiveMinimum": 0,
+          "title": "Max Result Bytes",
+          "type": "integer"
+        },
+        "timeout_ms": {
+          "default": 60000,
+          "exclusiveMinimum": 0,
+          "title": "Timeout Ms",
+          "type": "integer"
+        },
+        "probe_timeout_ms": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional statement timeout override for discovery probes; defaults to timeout_ms.",
+          "title": "Probe Timeout Ms"
+        },
+        "projection_timeout_ms": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional statement timeout override for instance validation projections; defaults to timeout_ms.",
+          "title": "Projection Timeout Ms"
+        }
+      },
+      "title": "QueryLimits",
+      "type": "object"
+    },
+    "RelationDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "source_kinds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Source Kinds",
+          "type": "array"
+        },
+        "target_kinds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Target Kinds",
+          "type": "array"
+        },
+        "allow_self_links": {
+          "default": false,
+          "description": "Whether an object may relate to itself. False unless explicitly permitted by the business meaning and independently reviewed; matching endpoint values alone never grant this permission.",
+          "title": "Allow Self Links",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "source_kinds",
+        "target_kinds"
+      ],
+      "title": "RelationDefinition",
+      "type": "object"
+    },
+    "ReviewedKeyPairRule": {
+      "additionalProperties": false,
+      "description": "A business approval for individual typed key/name observations in two checkpoints.",
+      "properties": {
+        "approval_ref": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Approval Ref",
+          "type": "string"
+        },
+        "entity_type": {
+          "minLength": 1,
+          "title": "Entity Type",
+          "type": "string"
+        },
+        "projections": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/ReviewedKeyProjection"
+            },
+            {
+              "$ref": "#/$defs/ReviewedKeyProjection"
+            }
+          ],
+          "title": "Projections",
+          "type": "array"
+        },
+        "observation_digests": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5000,
+          "minItems": 1,
+          "title": "Observation Digests",
+          "type": "array"
+        }
+      },
+      "required": [
+        "approval_ref",
+        "entity_type",
+        "projections",
+        "observation_digests"
+      ],
+      "title": "ReviewedKeyPairRule",
+      "type": "object"
+    },
+    "ReviewedKeyProjection": {
+      "additionalProperties": false,
+      "description": "One frozen contributor and its two observed columns.",
+      "properties": {
+        "contributor_id": {
+          "minLength": 1,
+          "title": "Contributor Id",
+          "type": "string"
+        },
+        "graph_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Graph Digest",
+          "type": "string"
+        },
+        "source_id": {
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "schema": {
+          "minLength": 1,
+          "title": "Schema",
+          "type": "string"
+        },
+        "table": {
+          "minLength": 1,
+          "title": "Table",
+          "type": "string"
+        },
+        "key_column": {
+          "minLength": 1,
+          "title": "Key Column",
+          "type": "string"
+        },
+        "name_column": {
+          "minLength": 1,
+          "title": "Name Column",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contributor_id",
+        "graph_digest",
+        "source_id",
+        "schema",
+        "table",
+        "key_column",
+        "name_column"
+      ],
+      "title": "ReviewedKeyProjection",
+      "type": "object"
+    },
+    "RuntimeGuidance": {
+      "additionalProperties": false,
+      "description": "Explicit operator instructions, selected for each ephemeral Agent call.",
+      "properties": {
+        "text": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "injection": {
+          "default": "global",
+          "enum": [
+            "global",
+            "task",
+            "iteration",
+            "semantic_review"
+          ],
+          "title": "Injection",
+          "type": "string"
+        },
+        "stages": {
+          "items": {
+            "enum": [
+              "T0_discovery",
+              "T1_table_discovery",
+              "T2_cross_table",
+              "T3_hierarchy",
+              "T4_document",
+              "T5_revision",
+              "semantic_review"
+            ],
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Stages",
+          "type": "array"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "RuntimeGuidance",
+      "type": "object"
+    },
+    "SemanticSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_types": {
+          "items": {
+            "$ref": "#/$defs/EntityTypeDefinition"
+          },
+          "maxItems": 64,
+          "title": "Entity Types",
+          "type": "array"
+        },
+        "properties": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PropertyDefinition"
+          },
+          "maxItems": 256,
+          "title": "Properties"
+        },
+        "relations": {
+          "items": {
+            "$ref": "#/$defs/RelationDefinition"
+          },
+          "maxItems": 128,
+          "title": "Relations",
+          "type": "array"
+        }
+      },
+      "title": "SemanticSchema",
+      "type": "object"
+    },
+    "SourceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "excel_workbook",
+            "csv_file",
+            "gauss_database",
+            "mysql_database"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "dsn_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dsn Env"
+        },
+        "credential_mode": {
+          "default": "environment",
+          "enum": [
+            "environment",
+            "session"
+          ],
+          "title": "Credential Mode",
+          "type": "string"
+        },
+        "credential_revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Revision"
+        },
+        "allowed_tables": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Tables",
+          "type": "array"
+        },
+        "allowed_columns": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Allowed Columns"
+        },
+        "capability_manifest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Capability Manifest"
+        },
+        "allow_fact_data": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Allow Fact Data"
+        },
+        "include_hidden": {
+          "default": false,
+          "title": "Include Hidden",
+          "type": "boolean"
+        },
+        "header_row": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Header Row",
+          "type": "integer"
+        },
+        "encoding": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Encoding"
+        },
+        "delimiter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Delimiter"
+        },
+        "header": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Header"
+        },
+        "null_values": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Null Values"
+        },
+        "type_inference": {
+          "anyOf": [
+            {
+              "const": "text",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Type Inference"
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns"
+        },
+        "table_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Table Name"
+        },
+        "schema_name": {
+          "default": "public",
+          "title": "Schema Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "title": "SourceConfig",
+      "type": "object"
+    },
+    "VerifiedProjectionRule": {
+      "additionalProperties": false,
+      "description": "Finite same-batch observations, checked again during deterministic replay.",
+      "properties": {
+        "pattern_id": {
+          "pattern": "^pattern_[0-9a-f]{24}$",
+          "title": "Pattern Id",
+          "type": "string"
+        },
+        "bindings": {
+          "items": {
+            "$ref": "#/$defs/ProjectionBinding"
+          },
+          "maxItems": 24,
+          "minItems": 2,
+          "title": "Bindings",
+          "type": "array"
+        },
+        "observation_digests": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Observation Digests",
+          "type": "array"
+        },
+        "composition_version": {
+          "default": 1,
+          "enum": [
+            1,
+            2,
+            3
+          ],
+          "title": "Composition Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pattern_id",
+        "bindings",
+        "observation_digests"
+      ],
+      "title": "VerifiedProjectionRule",
+      "type": "object"
+    },
+    "WorkflowConfig": {
+      "additionalProperties": false,
+      "description": "Project-level parallel workflow topology and merge policy.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "legacy_merge": {
+          "default": false,
+          "description": "Explicit compatibility mode for old edge-less workflows that implicitly merged all units.",
+          "title": "Legacy Merge",
+          "type": "boolean"
+        },
+        "max_parallel_workers": {
+          "default": 4,
+          "maximum": 24,
+          "minimum": 1,
+          "title": "Max Parallel Workers",
+          "type": "integer"
+        },
+        "enable_co_projection": {
+          "default": false,
+          "title": "Enable Co Projection",
+          "type": "boolean"
+        },
+        "units": {
+          "items": {
+            "$ref": "#/$defs/WorkflowUnitConfig"
+          },
+          "maxItems": 64,
+          "title": "Units",
+          "type": "array"
+        },
+        "merge_nodes": {
+          "items": {
+            "$ref": "#/$defs/WorkflowMergeNodeConfig"
+          },
+          "maxItems": 16,
+          "title": "Merge Nodes",
+          "type": "array"
+        },
+        "edges": {
+          "items": {
+            "$ref": "#/$defs/WorkflowEdgeConfig"
+          },
+          "maxItems": 256,
+          "title": "Edges",
+          "type": "array"
+        },
+        "output_position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowPosition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "merge_policy": {
+          "$ref": "#/$defs/MergePolicyConfig"
+        }
+      },
+      "title": "WorkflowConfig",
+      "type": "object"
+    },
+    "WorkflowEdgeConfig": {
+      "additionalProperties": false,
+      "description": "Directed DAG wire connecting extract -> merge, merge -> merge, or node -> output.",
+      "properties": {
+        "edge_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Edge Id",
+          "type": "string"
+        },
+        "source": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "target": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "edge_id",
+        "source",
+        "target"
+      ],
+      "title": "WorkflowEdgeConfig",
+      "type": "object"
+    },
+    "WorkflowMergeNodeConfig": {
+      "additionalProperties": false,
+      "description": "A merge or merge-and-extract node joining upstream workflow outputs.",
+      "properties": {
+        "node_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "merge_mode": {
+          "default": "deterministic",
+          "enum": [
+            "deterministic",
+            "overlap_review",
+            "merge_and_extract"
+          ],
+          "title": "Merge Mode",
+          "type": "string"
+        },
+        "source_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Source Ids",
+          "type": "array"
+        },
+        "source_table_overrides": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxProperties": 64,
+          "title": "Source Table Overrides",
+          "type": "object"
+        },
+        "document_ids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Ids"
+        },
+        "goal_markdown": {
+          "anyOf": [
+            {
+              "maxLength": 32000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Goal Markdown"
+        },
+        "probe_filter_hint": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Probe Filter Hint"
+        },
+        "max_calls": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Calls"
+        },
+        "max_run_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Run Seconds"
+        },
+        "enable_co_projection": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enable Co Projection"
+        },
+        "merge_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MergePolicyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowPosition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "node_id"
+      ],
+      "title": "WorkflowMergeNodeConfig",
+      "type": "object"
+    },
+    "WorkflowPosition": {
+      "additionalProperties": false,
+      "description": "Canvas coordinates for visual workflow DAG orchestration.",
+      "properties": {
+        "x": {
+          "default": 0.0,
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "default": 0.0,
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "title": "WorkflowPosition",
+      "type": "object"
+    },
+    "WorkflowUnitConfig": {
+      "additionalProperties": false,
+      "description": "One parallel execution unit (extract node) inside a parent project workflow.",
+      "properties": {
+        "unit_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+          "title": "Unit Id",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "source_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Source Ids",
+          "type": "array"
+        },
+        "source_table_overrides": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxProperties": 64,
+          "title": "Source Table Overrides",
+          "type": "object"
+        },
+        "document_ids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Ids"
+        },
+        "goal_markdown": {
+          "anyOf": [
+            {
+              "maxLength": 32000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Goal Markdown"
+        },
+        "probe_filter_hint": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Probe Filter Hint"
+        },
+        "max_calls": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Calls"
+        },
+        "max_run_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Run Seconds"
+        },
+        "enable_co_projection": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enable Co Projection"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowPosition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "unit_id"
+      ],
+      "title": "WorkflowUnitConfig",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "agent_config": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Agent Config"
+    },
+    "isolation_domain": {
+      "default": "default",
+      "title": "Isolation Domain",
+      "type": "string"
+    },
+    "fusion_policy": {
+      "$ref": "#/$defs/FusionPolicyConfig"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SourceConfig"
+      },
+      "title": "Sources",
+      "type": "array"
+    },
+    "documents": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Documents",
+      "type": "array"
+    },
+    "rules": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Rules",
+      "type": "array"
+    },
+    "goal": {
+      "$ref": "#/$defs/ExtractionGoal"
+    },
+    "goal_markdown": {
+      "anyOf": [
+        {
+          "maxLength": 64000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "User-authored Markdown construction objective. Null renders the legacy goal fields; source authorization remains in typed configuration.",
+      "title": "Goal Markdown"
+    },
+    "limits": {
+      "$ref": "#/$defs/QueryLimits"
+    },
+    "model": {
+      "$ref": "#/$defs/ModelConfig"
+    },
+    "embedding": {
+      "$ref": "#/$defs/EmbeddingConfig",
+      "description": "Configurable, replaceable embedding service for subgraph retrieval (local OpenAI-compatible server or offline fallback)."
+    },
+    "output_dir": {
+      "default": "runs/default",
+      "title": "Output Dir",
+      "type": "string"
+    },
+    "record_trace": {
+      "default": true,
+      "description": "Record the complete local run trajectory with credentials redacted; retain until manually cleared.",
+      "title": "Record Trace",
+      "type": "boolean"
+    },
+    "scopes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Scopes",
+      "type": "array"
+    },
+    "scope_bindings": {
+      "description": "Operator-owned source/table columns determining each result support scope. No binding means public; never inferred from identity keys.",
+      "items": {
+        "$ref": "#/$defs/GraphScopeBinding"
+      },
+      "maxItems": 1024,
+      "title": "Scope Bindings",
+      "type": "array"
+    },
+    "max_working_bytes": {
+      "default": 33554432,
+      "exclusiveMinimum": 0,
+      "title": "Max Working Bytes",
+      "type": "integer"
+    },
+    "max_db_queries": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Total source-query admissions, including metadata and transaction controls. Null removes only the query-count ceiling.",
+      "title": "Max Db Queries"
+    },
+    "max_returned_rows": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": 400000,
+      "description": "Cumulative rows returned by all source queries across the run, including exploration and validation. Null removes only this cumulative row ceiling.",
+      "title": "Max Returned Rows"
+    },
+    "max_returned_bytes": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": 67108864,
+      "description": "Cumulative estimated row bytes returned by all source queries across the run, not resident memory, disk space, model tokens or MCP traffic. Null removes only this cumulative byte ceiling.",
+      "title": "Max Returned Bytes"
+    },
+    "construction_target": {
+      "default": "instances",
+      "description": "Build concrete instance nodes and edges, or publish only structure and source mappings with no claim of instance validation.",
+      "enum": [
+        "instances",
+        "structure"
+      ],
+      "title": "Construction Target",
+      "type": "string"
+    },
+    "enable_co_projection": {
+      "default": false,
+      "description": "Opt-in cardinality-guarded co-projection across mappings on the same table and predicate, with automatic narrow fallback.",
+      "title": "Enable Co Projection",
+      "type": "boolean"
+    },
+    "inherited_graphs": {
+      "description": "Explicitly authorized published graphs inherited from prior projects or snapshots without re-scanning old sources.",
+      "items": {
+        "$ref": "#/$defs/InheritedGraphRef"
+      },
+      "maxItems": 16,
+      "title": "Inherited Graphs",
+      "type": "array"
+    },
+    "workflow": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorkflowConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional in-project parallel workflow units and deterministic merge policy."
+    },
+    "max_partitions": {
+      "default": 256,
+      "maximum": 4096,
+      "minimum": 1,
+      "title": "Max Partitions",
+      "type": "integer"
+    },
+    "max_discovery_rounds": {
+      "default": 3,
+      "maximum": 8,
+      "minimum": 1,
+      "title": "Max Discovery Rounds",
+      "type": "integer"
+    },
+    "discovery_time_fraction": {
+      "default": 0.75,
+      "exclusiveMaximum": 1,
+      "exclusiveMinimum": 0,
+      "title": "Discovery Time Fraction",
+      "type": "number"
+    },
+    "discovery_query_fraction": {
+      "default": 0.75,
+      "exclusiveMaximum": 1,
+      "exclusiveMinimum": 0,
+      "title": "Discovery Query Fraction",
+      "type": "number"
+    },
+    "max_relation_discovery_attempts": {
+      "default": 2,
+      "maximum": 8,
+      "minimum": 1,
+      "title": "Max Relation Discovery Attempts",
+      "type": "integer"
+    },
+    "max_reconciliation_entities": {
+      "default": 5000,
+      "maximum": 100000,
+      "minimum": 1,
+      "title": "Max Reconciliation Entities",
+      "type": "integer"
+    },
+    "max_reconciliation_candidates": {
+      "default": 256,
+      "maximum": 4096,
+      "minimum": 1,
+      "title": "Max Reconciliation Candidates",
+      "type": "integer"
+    },
+    "max_identity_reviews": {
+      "default": 8,
+      "maximum": 64,
+      "minimum": 0,
+      "title": "Max Identity Reviews",
+      "type": "integer"
+    },
+    "max_run_seconds": {
+      "default": 60000,
+      "exclusiveMinimum": 0,
+      "title": "Max Run Seconds",
+      "type": "number"
+    },
+    "deployment_retention_verified": {
+      "default": false,
+      "title": "Deployment Retention Verified",
+      "type": "boolean"
+    },
+    "rediscover": {
+      "default": false,
+      "title": "Rediscover",
+      "type": "boolean"
+    },
+    "document_scopes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Document Scopes",
+      "type": "array"
+    },
+    "removed_document_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Removed Document Ids",
+      "type": "array"
+    },
+    "removed_rule_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Removed Rule Ids",
+      "type": "array"
+    }
+  },
+  "required": [
+    "sources"
+  ],
+  "title": "RunConfig",
+  "type": "object"
+}
