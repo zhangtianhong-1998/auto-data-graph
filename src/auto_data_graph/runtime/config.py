@@ -411,7 +411,7 @@ class WorkflowMergeNodeConfig(StrictModel):
     """A merge or merge-and-extract node joining upstream workflow outputs."""
     node_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
     label: str | None = Field(default=None, max_length=120)
-    merge_mode: Literal["deterministic", "overlap_review", "merge_and_extract"] = "deterministic"
+    merge_mode: Literal["deterministic", "overlap_review", "merge_and_extract", "ontology_merge"] = "deterministic"
     source_ids: list[str] = Field(default_factory=list, max_length=64)
     source_table_overrides: dict[str, list[str]] = Field(default_factory=dict, max_length=64)
     document_ids: list[str] | None = Field(default=None, max_length=128)

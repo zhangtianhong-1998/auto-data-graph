@@ -10,6 +10,7 @@ import type {
   OntologyDerivedStats,
   OntologyExportResponse,
   OntologyMaterializationResult,
+  OntologyPitfallsReport,
   OntologyRelationSpec,
   OntologyResponse,
   OntologyRetrieveResponse,
@@ -42,6 +43,7 @@ const versions = ref<OntologyVersionSummary[]>([])
 const selectedVersionId = ref('')
 const variantSummary = ref<OntologyVariantSummary | null>(null)
 const derivedStats = ref<OntologyDerivedStats | null>(null)
+const pitfallsReport = ref<OntologyPitfallsReport | null>(null)
 const lastConsolidation = ref<OntologyConsolidationSummary | null>(null)
 
 // 3-mode workspace: visual topology graph (default), structured catalog tables, YAML editor
@@ -94,6 +96,7 @@ const statusLabels: Record<string, { text: string; tone: string }> = {
 
 const originLabels: Record<string, string> = {
   discovered: '自动抽取捕获',
+  workflow_merge: '并行本体融合',
   manual_edit: '人工编辑',
   owl_import: 'OWL 2 导入',
   ossie_import: 'Apache Ossie 导入',
@@ -291,6 +294,7 @@ async function loadOntology(versionId?: string) {
     selectedVersionId.value = data.ontology?.version_id || ''
     variantSummary.value = data.variant_summary ?? computeLocalVariantSummary(data.ontology)
     derivedStats.value = data.derived_stats ?? null
+    pitfallsReport.value = data.pitfalls ?? null
     syncDraftFromResponse(data.ontology, data.spec_yaml)
   } catch (exception) {
     if (epoch !== loadEpoch) return
@@ -319,6 +323,7 @@ function applyMutationResponse(data: OntologyResponse, defaultNotice: string) {
   selectedVersionId.value = data.ontology?.version_id || ''
   variantSummary.value = data.variant_summary ?? computeLocalVariantSummary(data.ontology)
   if (data.derived_stats !== undefined) derivedStats.value = data.derived_stats
+  if (data.pitfalls !== undefined) pitfallsReport.value = data.pitfalls
   lastConsolidation.value = data.consolidation ?? null
   syncDraftFromResponse(data.ontology, data.spec_yaml)
   if (data.materialization) {
@@ -741,6 +746,41 @@ onUnmounted(() => {
             </button>
           </div>
 
+          <div v-if="pitfallsReport" class="pitfalls-bar" :class="pitfallsReport.summary.health" data-testid="ontology-pitfalls-panel">
+            <details :open="pitfallsReport.summary.errors > 0">
+              <summary class="pitfalls-summary">
+                <span>
+                  <strong>本体自动体检</strong>
+                  <span v-if="pitfallsReport.summary.total === 0" class="badge green">结构健康 · 0 项异常</span>
+                  <template v-else>
+                    <span v-if="pitfallsReport.summary.errors > 0" class="badge red">{{ pitfallsReport.summary.errors }} 项错误</span>
+                    <span v-if="pitfallsReport.summary.warnings > 0" class="badge amber">{{ pitfallsReport.summary.warnings }} 项警告</span>
+                    <span v-if="pitfallsReport.summary.infos > 0" class="badge">{{ pitfallsReport.summary.infos }} 项提示</span>
+                  </template>
+                </span>
+                <span class="field-hint">
+                  {{ pitfallsReport.summary.total ? '点击展开坏味道明细（P01–P08）' : '已自动通过 8 项本体结构与实证坏味道检查' }}
+                </span>
+              </summary>
+              <ul v-if="pitfallsReport.pitfalls.length" class="pitfalls-list">
+                <li v-for="(pf, idx) in pitfallsReport.pitfalls" :key="`${pf.code}-${idx}`" class="pitfall-item">
+                  <div class="pitfall-head">
+                    <span class="badge" :class="pf.severity === 'error' ? 'red' : pf.severity === 'warning' ? 'amber' : ''">{{ pf.code }}</span>
+                    <strong>{{ pf.title }}</strong>
+                    <button
+                      v-if="pf.targets.length"
+                      class="text-button"
+                      type="button"
+                      @click="jumpToYamlConcept(pf.targets[0]!)"
+                    >在 YAML 中定位</button>
+                  </div>
+                  <p class="field-hint">{{ pf.detail }}</p>
+                  <p class="field-hint">建议：{{ pf.recommendation }}</p>
+                </li>
+              </ul>
+            </details>
+          </div>
+
           <p v-if="record.spec.description || record.spec.purpose" class="field-hint">
             {{ record.spec.description || record.spec.purpose }}
           </p>
@@ -771,18 +811,18 @@ onUnmounted(() => {
             >本体拓扑图</button>
             <button
               role="tab"
-              :aria-selected="viewMode === 'catalog'"
-              class="mode-tab"
-              :class="{ active: viewMode === 'catalog' }"
-              @click="viewMode = 'catalog'"
-            >结构清单（{{ record.spec.concepts.length }} / {{ record.spec.relations.length }}）</button>
-            <button
-              role="tab"
               :aria-selected="viewMode === 'yaml'"
               class="mode-tab"
               :class="{ active: viewMode === 'yaml' }"
               @click="viewMode = 'yaml'"
             >YAML 编辑</button>
+            <button
+              role="tab"
+              :aria-selected="viewMode === 'catalog'"
+              class="mode-tab"
+              :class="{ active: viewMode === 'catalog' }"
+              @click="viewMode = 'catalog'"
+            >结构清单（{{ record.spec.concepts.length }} / {{ record.spec.relations.length }}）</button>
           </div>
           <span v-if="viewMode === 'graph'" class="field-hint">点击任意概念卡片查看属性槽位、关联关系与物理表映射</span>
           <span v-else-if="viewMode === 'yaml'" class="badge">YAML 保存后原子回写至 6 张关系型本体表</span>
@@ -1275,4 +1315,39 @@ onUnmounted(() => {
 .schema-block { margin-top: 10px; }
 .materialization-banner.failed { border-color: #f59e0b; }
 .green-note { border-color: #a7f3d0; background: #ecfdf5; color: #065f46; }
+.pitfalls-bar {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.pitfalls-bar.healthy { border-color: #a7f3d0; background: #f0fdf4; }
+.pitfalls-bar.needs_attention { border-color: #fde68a; background: #fffdf5; }
+.pitfalls-bar.critical { border-color: #fecaca; background: #fef2f2; }
+.pitfalls-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  list-style: none;
+}
+.pitfalls-summary > span:first-child { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pitfalls-list {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.pitfall-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+}
+.pitfall-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pitfall-item .field-hint { margin: 4px 0 0; }
 </style>

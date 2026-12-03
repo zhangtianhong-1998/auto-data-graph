@@ -132,15 +132,19 @@ def test_relational_store_six_tables_versioning_and_reverse_bindings(tmp_path):
 
     db_path = tmp_path / 'ontology.sqlite'
     store = OntologyStore(db_path)
+    # Lazy initialization: read-only calls never leave empty 0-row SQLite files on disk
+    assert not db_path.exists()
+    assert store.get_active('proj_a') is None
+    assert store.list_versions('proj_a') == []
+    assert not db_path.exists()
 
+    v1 = store.create_version('proj_a', spec, status='active', origin='discovered', activate=True)
     with sqlite3.connect(str(db_path)) as conn:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {
         'ontology_version', 'ontology_concept', 'ontology_property',
         'ontology_relation', 'ontology_mapping', 'ontology_rule',
     } <= tables
-
-    v1 = store.create_version('proj_a', spec, status='active', origin='discovered', activate=True)
     assert v1.version_id == 'ont_v1'
     assert store.get_active('proj_a').version_id == 'ont_v1'
 

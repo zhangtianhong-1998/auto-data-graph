@@ -39,26 +39,54 @@ from .materialize import (
     materialize_ontology_version,
     published_graph_type_counts,
 )
+from .dossier import build_branch_dossier, load_branch_dossier, save_branch_dossier, summarize_key_values
+from .merge_agent import run_ontology_merge, verify_cross_branch_relations
+from .merge_engine import (
+    ConceptMergeDecision,
+    ConceptRef,
+    CrossBranchRelationDecision,
+    CrossBranchRelationMappingSpec,
+    KeyNormalizationBinding,
+    OntologyMergePlan,
+    PitfallResolutionDecision,
+    analyze_branch_evidence_matrix,
+    apply_ontology_merge_plan,
+    build_deterministic_merge_plan,
+)
+from .pitfalls import detect_ontology_pitfalls
 from .store import OntologyStore, ontology_db_path
-from .yaml_codec import ontology_from_yaml, ontology_to_yaml
+from .yaml_codec import OntologyValidationError, ontology_from_yaml, ontology_to_yaml
 
 __all__ = [
+    'ConceptMergeDecision',
+    'ConceptRef',
+    'CrossBranchRelationDecision',
+    'CrossBranchRelationMappingSpec',
     'DEFAULT_BASE_IRI',
+    'KeyNormalizationBinding',
     'ONTOLOGY_SCHEMA_VERSION',
     'OSSIE_SPEC_VERSION',
     'OntologyConcept',
     'OntologyMapping',
+    'OntologyMergePlan',
     'OntologyProperty',
     'OntologyRelation',
     'OntologyRule',
     'OntologySpec',
     'OntologyStore',
+    'OntologyValidationError',
     'OntologyVersionRecord',
+    'PitfallResolutionDecision',
+    'analyze_branch_evidence_matrix',
+    'apply_ontology_merge_plan',
+    'build_branch_dossier',
+    'build_deterministic_merge_plan',
     'build_display_schema',
     'capture_ontology_from_workspace',
     'consolidate_ontology_variants',
     'derive_concept_display_name',
     'derive_relation_display_name',
+    'detect_ontology_pitfalls',
     'enrich_ontology_display_names',
     'ensure_project_ontology',
     'export_ossie_bundle',
@@ -68,6 +96,7 @@ __all__ = [
     'identity_contract_diff',
     'import_ossie_bundle',
     'import_owl',
+    'load_branch_dossier',
     'materialize_ontology_version',
     'ontology_db_path',
     'ontology_from_drafts',
@@ -76,5 +105,9 @@ __all__ = [
     'ontology_to_draft',
     'ontology_to_yaml',
     'published_graph_type_counts',
+    'run_ontology_merge',
+    'save_branch_dossier',
     'strip_definition_variant',
+    'summarize_key_values',
+    'verify_cross_branch_relations',
 ]

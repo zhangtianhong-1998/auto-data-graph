@@ -1628,7 +1628,8 @@
           "enum": [
             "deterministic",
             "overlap_review",
-            "merge_and_extract"
+            "merge_and_extract",
+            "ontology_merge"
           ],
           "title": "Merge Mode",
           "type": "string"

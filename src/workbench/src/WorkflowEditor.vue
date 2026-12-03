@@ -888,36 +888,66 @@ const topologySummary = computed(() => {
   return summary + (skipped.length ? ` 未连接到输出的节点将跳过：${skipped.join('、')}。` : '')
 })
 
-// Detect overlapping tables assigned to 2+ active extract units (primary cause of duplicate concepts & nodes).
-const overlappingTables = computed(() => {
+// Smart 2-tier overlap analysis:
+// - Full/redundant duplicate assignments (units owning zero distinct tables of their own) -> Amber warning
+// - Partial shared bridge tables (e.g. local Excel / dictionary tables shared across distinct fact-table slices) -> Blue info badge
+const tableOverlapAnalysis = computed(() => {
   const wf = current.value
-  if (!wf.enabled || wf.units.length < 2) return [] as Array<{ key: string; units: string[] }>
+  if (!wf.enabled || wf.units.length < 2) {
+    return {
+      duplicateTables: [] as Array<{ key: string; units: string[] }>,
+      sharedBridgeTables: [] as Array<{ key: string; units: string[] }>,
+    }
+  }
   const active = outputRoute.value.active
-  const tableOwners = new Map<string, string[]>()
+  const unitTokens = new Map<string, { label: string; tokens: Set<string> }>()
+  const tableOwners = new Map<string, Array<{ id: string; label: string }>>()
+
   for (const unit of wf.units) {
     if (!active.has(unit.unit_id)) continue
     const assignedSources = unit.source_ids.length
       ? props.sources.filter(s => unit.source_ids.includes(s.id))
       : props.sources
     const unitLabel = unit.label || unit.unit_id
-    const seenInUnit = new Set<string>()
+    const tokens = new Set<string>()
     for (const src of assignedSources) {
       const override = unit.source_table_overrides?.[src.id]
       const tbls = override && override.length ? override : tablesForSource(src)
-      const tokens = tbls.length ? tbls.map(t => `${src.id}:${t}`) : [`${src.id}:(全库)`]
-      for (const token of tokens) {
-        if (seenInUnit.has(token)) continue
-        seenInUnit.add(token)
-        const list = tableOwners.get(token) || []
-        list.push(unitLabel)
-        tableOwners.set(token, list)
-      }
+      const list = tbls.length ? tbls.map(t => `${src.id}:${t}`) : [`${src.id}:(全库)`]
+      for (const token of list) tokens.add(token)
+    }
+    unitTokens.set(unit.unit_id, { label: unitLabel, tokens })
+    for (const token of tokens) {
+      const owners = tableOwners.get(token) || []
+      owners.push({ id: unit.unit_id, label: unitLabel })
+      tableOwners.set(token, owners)
     }
   }
-  return [...tableOwners.entries()]
-    .filter(([, owners]) => owners.length > 1)
-    .map(([key, units]) => ({ key, units }))
+
+  // A unit is "redundant-duplicated" if every table it owns is also owned by another active unit
+  const redundantUnitIds = new Set<string>()
+  for (const [uid, info] of unitTokens.entries()) {
+    if (!info.tokens.size) continue
+    const hasUniqueTable = [...info.tokens].some(t => (tableOwners.get(t)?.length || 0) === 1)
+    if (!hasUniqueTable) redundantUnitIds.add(uid)
+  }
+
+  const duplicateTables: Array<{ key: string; units: string[] }> = []
+  const sharedBridgeTables: Array<{ key: string; units: string[] }> = []
+  for (const [key, owners] of tableOwners.entries()) {
+    if (owners.length < 2) continue
+    const labels = owners.map(o => o.label)
+    if (owners.some(o => redundantUnitIds.has(o.id))) {
+      duplicateTables.push({ key, units: labels })
+    } else {
+      sharedBridgeTables.push({ key, units: labels })
+    }
+  }
+  return { duplicateTables, sharedBridgeTables }
 })
+
+const overlappingTables = computed(() => tableOverlapAnalysis.value.duplicateTables)
+const sharedBridgeTables = computed(() => tableOverlapAnalysis.value.sharedBridgeTables)
 
 function deduplicateUnitTables() {
   const next = normalizeWorkflow(current.value)
@@ -1017,7 +1047,7 @@ function deduplicateUnitTables() {
       <div>
         <strong>检测到 {{ overlappingTables.length }} 张物理表被多个并行抽取节点重复分配</strong>
         <p class="field-hint">
-          同一张表在多个抽取节点中被重复抽取会产生大量同名变体（<code>__def_*</code>）与多份重复实体节点。建议按表互斥拆分，让每张物理表仅归属 1 个抽取节点：
+          存在抽取节点未分片独立宽表、完全重复覆盖同一批物理表，会浪费算力并造成多份重复定义与变体。建议让业务宽表互斥分片（若仅需跨分支共享公共字典/Excel 桥接表，保留各节点独立宽表即可）：
           <span class="mono">
             {{ overlappingTables.slice(0, 5).map(item => `${item.key}（${item.units.join(' / ')}）`).join('；') }}
             <template v-if="overlappingTables.length > 5"> 等共 {{ overlappingTables.length }} 张表</template>
@@ -1027,6 +1057,18 @@ function deduplicateUnitTables() {
       <button class="btn small" type="button" :disabled="locked" @click="deduplicateUnitTables">
         按表互斥重分配
       </button>
+    </div>
+    <div v-if="sharedBridgeTables.length" class="wf-bridge-banner" role="status" data-testid="workflow-shared-bridge-info">
+      <div>
+        <strong>已识别 {{ sharedBridgeTables.length }} 张跨节点共享桥接表（允许保留）</strong>
+        <p class="field-hint">
+          各抽取节点已分片各自独立的业务表，并共同引用公共桥接表：
+          <span class="mono">
+            {{ sharedBridgeTables.slice(0, 5).map(item => `${item.key}（${item.units.join(' / ')}）`).join('；') }}
+          </span>
+          。建议下游合并节点选用「本体层融合（ontology_merge）」，将在本体层自动合并共享表上的重叠概念并借此建立跨分支关联。
+        </p>
+      </div>
     </div>
     <div class="wf-studio">
       <!-- 中央可拖拉拽编排画布 -->
@@ -1133,11 +1175,11 @@ function deduplicateUnitTables() {
                   @click.stop="completeWireTo(mnode.node_id)"
                 >○</button>
                 <div class="wf-node-head">
-                  <span class="badge amber">{{ mnode.merge_mode === 'merge_and_extract' ? '合并抽取' : '合并' }}</span>
+                  <span class="badge amber">{{ mnode.merge_mode === 'ontology_merge' ? '本体融合' : mnode.merge_mode === 'merge_and_extract' ? '合并抽取' : '合并' }}</span>
                   <strong>{{ mnode.label || mnode.node_id }}</strong>
                 </div>
                 <div class="wf-node-body">
-                  <span class="wf-chip">{{ mnode.merge_mode === 'merge_and_extract' ? '补充跨分支关系' : mnode.merge_mode === 'overlap_review' ? '审查分支间的重叠模式' : '按已有规则合并' }}</span>
+                  <span class="wf-chip">{{ mnode.merge_mode === 'ontology_merge' ? '本体层融合并建跨分支关联' : mnode.merge_mode === 'merge_and_extract' ? '补充跨分支关系' : mnode.merge_mode === 'overlap_review' ? '审查分支间的重叠模式' : '按已有规则合并' }}</span>
                   <span v-if="relationFusionChip(effectiveRelationFusionMode(mnode))" class="wf-chip">{{ relationFusionChip(effectiveRelationFusionMode(mnode)) }}</span>
                   <span v-if="effectiveCrossTableAlignmentMode(mnode) === 'same_source_verified_names'" class="wf-chip">同源跨表对齐</span>
                 </div>
@@ -1265,6 +1307,7 @@ function deduplicateUnitTables() {
                 :disabled="locked"
                 @change="updateMergeNodeField(selectedMergeIndex, 'merge_mode', ($event.target as HTMLSelectElement).value as WorkflowMergeNodeConfig['merge_mode'])"
               >
+                <option value="ontology_merge">本体层融合并建立跨分支关联（推荐：合并后再统一物化）</option>
                 <option value="overlap_review">由模型审查重叠模式，再按证据合并</option>
                 <option value="deterministic">按已有规则合并</option>
                 <option value="merge_and_extract">合并后用模型补充跨分支关系</option>
@@ -1382,4 +1425,19 @@ function deduplicateUnitTables() {
 }
 .wf-overlap-banner strong { font-size: 13px; }
 .wf-overlap-banner .field-hint { margin: 4px 0 0; color: #78350f; }
+.wf-bridge-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1e40af;
+}
+.wf-bridge-banner strong { font-size: 13px; }
+.wf-bridge-banner .field-hint { margin: 4px 0 0; color: #1e3a8a; }
 </style>

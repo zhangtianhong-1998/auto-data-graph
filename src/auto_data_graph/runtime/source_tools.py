@@ -33,7 +33,7 @@ _SAFE_ERRORS = frozenset({
     "unsafe_sql", "wildcard_projection_forbidden", "unbounded_join_forbidden",
     "invalid_join_alias", "unbound_join_alias", "unsupported_join_shape",
     "unauthorized_object", "unauthorized_column", "ambiguous_column",
-    "untrusted_column_type", "invalid_column_selection", "reference_arity_mismatch",
+    "untrusted_column_type", "invalid_column_selection", "reference_arity_mismatch", "invalid_key_normalizer",
     "invalid_tool_arguments", "unknown_tool", "metadata_only_query_forbidden",
     "executor_closed", "invalid_result_limit", "invalid_aggregate_shape",
     "memory_budget_exhausted", "query_timeout", "query_cancelled", "query_cancel_failed",
@@ -201,9 +201,11 @@ class ToolExecutor:
                       {"table": _STRING, "columns": _COLUMNS}, ("table", "columns")),
             _function("check_fd", "Check key-to-attribute functional dependencies over the authorized table. Statistical correspondence is not semantic identity.",
                       {"table": _STRING, "keys": _COLUMNS, "values": _COLUMNS}, ("table", "keys", "values")),
-            _function("check_reference", "Check distinct reference-key coverage between authorized tables, including bounded cross-source comparisons. Use source_id:schema.table for each endpoint. A match alone does not establish a business relationship.",
+            _function("check_reference", "Check distinct reference-key coverage between authorized tables, including bounded cross-source and normalized key comparisons. Use source_id:schema.table for each endpoint. Optional source_normalizers/target_normalizers map column -> safe operations (trim, upper, lower, strip_prefix:<lit>, strip_suffix:<lit>, strip_leading_zeros, regex_extract:<pattern>). A match alone does not establish a business relationship.",
                       {"source_table": _STRING, "source_columns": _COLUMNS,
-                       "target_table": _STRING, "target_columns": _COLUMNS},
+                       "target_table": _STRING, "target_columns": _COLUMNS,
+                       "source_normalizers": {"type": "object", "additionalProperties": {"type": "array", "items": _STRING}},
+                       "target_normalizers": {"type": "object", "additionalProperties": {"type": "array", "items": _STRING}}},
                       ("source_table", "source_columns", "target_table", "target_columns")),
             _function("execute_readonly_sql", f"Execute a single guarded SELECT/CTE in the {self.compiler.dialect} dialect over authorized objects on this source. Copy the quoted sql_table and column sql_identifier from get_metadata; tool_table_id and opaque column.id are not SQL identifiers. Name columns explicitly and use named :parameters for values. No arbitrary functions, writes, cross joins or OFFSET. In HAVING repeat the aggregate expression or use an outer SELECT instead of a projection alias. To count distinct tuples use SELECT COUNT(*) FROM (SELECT DISTINCT col1,col2 FROM table) AS tuples; SQLite does not support COUNT(DISTINCT col1,col2) or COUNT(DISTINCT (col1,col2)). Cross-source comparisons use check_reference, not federated SQL. Rows are ephemeral and bounded; LIMIT does not bound scan cost. Tool results cannot authorize graph publication.",
                       {"sql": {"type": "string", "minLength": 1, "maxLength": 20000},
@@ -414,11 +416,20 @@ class ToolExecutor:
         return {name: 'c_' + digest(source.source_id, source.qualified_name, name)[:16]
                 for name in names}
 
-    def _check_reference(self, source_table, source_columns, target_table, target_columns):
+    def _check_reference(
+        self,
+        source_table,
+        source_columns,
+        target_table,
+        target_columns,
+        source_normalizers=None,
+        target_normalizers=None,
+    ):
         source, target = self._table(source_table), self._table(target_table)
         source_columns = self._columns(source, source_columns)
         target_columns = self._columns(target, target_columns)
-        if source.source_id != target.source_id:
+        use_in_memory = source.source_id != target.source_id or bool(source_normalizers or target_normalizers)
+        if use_in_memory:
             from auto_data_graph.cross_source import check_cross_source_reference
             self._activate_tables([
                 t.model_copy(update={'columns': [c for c in t.columns if c.name in names]})
@@ -429,13 +440,21 @@ class ToolExecutor:
                 before = [a.stats.queries for a in adapters]
                 result = None
                 try:
-                    result = check_cross_source_reference(adapters[0], source, source_columns, adapters[1], target, target_columns,
-                        max_working_bytes=self._max_working_bytes, metadata_only=not self.allow_source_samples)
+                    result = check_cross_source_reference(
+                        adapters[0], source, source_columns, adapters[1], target, target_columns,
+                        source_normalizers=source_normalizers,
+                        target_normalizers=target_normalizers,
+                        max_working_bytes=self._max_working_bytes,
+                        metadata_only=not self.allow_source_samples,
+                    )
                 finally:
                     peak = (result or {}).get('working_memory', {}).get('estimated_peak_bytes', 0)
                     self.budget.charge(Cost(db_cu=sum(max(0, a.stats.queries - n) for a, n in zip(adapters, before)),
                                            memory_bytes=peak))
-            counts = {'source_ref_tuples', 'null_refs', 'partial_null_refs', 'unmatched', 'ambiguous', 'unique_matches'}
+            counts = {
+                'source_ref_tuples', 'null_refs', 'partial_null_refs', 'unmatched', 'ambiguous', 'unique_matches',
+                'normalization_applied', 'normalized_overlap_rate', 'normalization_empty_source', 'normalization_empty_target',
+            }
             return {'aggregates': {k: v for k, v in result.items() if k in counts},
                     'coverage': {k: v for k, v in result.items() if k not in counts | {'sample', 'rows'}}}
         query = self.compiler.check_reference(source, source_columns, target, target_columns)

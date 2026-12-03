@@ -512,4 +512,65 @@ describe('OntologyPanel', () => {
     expect(root.textContent).toContain('amount')
     expect(root.textContent).toContain('未物化列（可供 SQL 聚合/过滤）')
   })
+
+  it('将本体拓扑图与 YAML 编辑并排展示，并自动呈现本体体检结果支持一键跳转 YAML 定位', async () => {
+    const v1 = makeOntologyRecord({ origin: 'workflow_merge' })
+    const pitfallsFixture = {
+      format: 'auto-data-graph.ontology-pitfalls.v1',
+      summary: { total: 2, errors: 1, warnings: 1, infos: 0, health: 'error', by_code: { P01: 1, P05: 1 } },
+      pitfalls: [
+        {
+          code: 'P01',
+          severity: 'error',
+          title: '同表同主键映射到多个概念',
+          targets: ['Metric', 'Department'],
+          detail: '表 csv_a:public.ops_wide 的主键同时绑定了多个概念',
+          recommendation: '在合并节点或 YAML 中合并为统一概念',
+          auto_fixable: true,
+        },
+        {
+          code: 'P05',
+          severity: 'warning',
+          title: '超高基数明细表低复用实体',
+          targets: ['Metric'],
+          detail: '当前派生实例数 3200 超过阈值 2000',
+          recommendation: '将 materialization_mode 调整为 virtual',
+          auto_fixable: true,
+        },
+      ],
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit = {}) => {
+      const method = options.method || 'GET'
+      if (url === '/api/projects/demo/ontology' && method === 'GET') {
+        return response({ ontology: v1, versions: versionsFixture, pitfalls: pitfallsFixture })
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    }))
+
+    mountPanel()
+    await vi.waitFor(() => expect(root.textContent).toContain('FinanceOntology'))
+
+    // Origin badge shows 并行本体融合
+    expect(root.textContent).toContain('并行本体融合')
+
+    // 本体拓扑图 and YAML 编辑 are adjacent tabs
+    const viewButtons = [...root.querySelectorAll('.mode-tabs button[role="tab"]')].map(b => b.textContent?.trim())
+    expect(viewButtons[0]).toBe('本体拓扑图')
+    expect(viewButtons[1]).toBe('YAML 编辑')
+
+    // Automated Pitfalls panel renders summary & findings
+    const pitfallsPanel = root.querySelector('[data-testid="ontology-pitfalls-panel"]')
+    expect(pitfallsPanel).not.toBeNull()
+    expect(pitfallsPanel?.textContent).toContain('本体自动体检')
+    expect(pitfallsPanel?.textContent).toContain('P01')
+    expect(pitfallsPanel?.textContent).toContain('同表同主键映射到多个概念')
+    expect(pitfallsPanel?.textContent).toContain('P05')
+
+    // Clicking "在 YAML 中定位" switches directly to YAML editor tab
+    const locateBtn = [...pitfallsPanel!.querySelectorAll('button')].find(b => b.textContent?.trim() === '在 YAML 中定位')!
+    locateBtn.click()
+    await nextTick()
+    expect(root.querySelector('#ontology-spec-editor')).not.toBeNull()
+  })
 })

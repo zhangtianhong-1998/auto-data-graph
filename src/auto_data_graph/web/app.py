@@ -280,10 +280,11 @@ def create_app(workspace_root: str|Path|None=None, *, frontend_dir: str|Path|Non
     async def safe_error(request,exc):
         from .config_validation import ConfigValidationError
         from ..construction.checkpoints import WorkflowCheckpointError
+        from ..ontology.yaml_codec import OntologyValidationError
         if isinstance(exc, WorkflowCheckpointError) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', exc.node_id):
             return JSONResponse({'error': {'code': exc.code, 'node_id': exc.node_id}},
                                 status_code=error_status(exc.code), headers={'Cache-Control': 'no-store'})
-        if isinstance(exc, (ConfigValidationError, DocumentManifestError)):
+        if isinstance(exc, (ConfigValidationError, DocumentManifestError, OntologyValidationError)):
             return JSONResponse({'error': {'code': exc.code, 'diagnostics': exc.diagnostics}},
                                 status_code=400, headers={'Cache-Control': 'no-store'})
         response = error_response(exc.code, error_status(exc.code))
@@ -1125,7 +1126,7 @@ def create_app(workspace_root: str|Path|None=None, *, frontend_dir: str|Path|Non
                 all_sources = [s.id for s in config.sources]
                 needed = {sid for node in workers for sid in (node.source_ids or all_sources)}
                 sources, model = resolved_credentials(pid, x_workbench_session, source_ids=needed)
-            elif any(m.node_id in rerun and m.merge_mode == 'overlap_review' for m in config.workflow.merge_nodes):
+            elif any(m.node_id in rerun and m.merge_mode in {'overlap_review', 'ontology_merge'} for m in config.workflow.merge_nodes):
                 model = resolve_api_key(pid, x_workbench_session, config, model=True)
             if data.verify_checkpoints_in_background:
                 options['verify_checkpoints_in_background'] = True

@@ -74,6 +74,7 @@ def check_cross_source_reference(
     source_adapter, source_table, source_columns,
     target_adapter, target_table, target_columns, *,
     discriminator_columns=None, predicate=None, target_predicate=None,
+    source_normalizers=None, target_normalizers=None,
     max_working_bytes=32 * 1024 * 1024, max_distinct_rows=None,
     metadata_only=False,
 ):
@@ -245,18 +246,55 @@ def check_cross_source_reference(
             if close is not None:
                 close()
 
+    from .construction.fusion import apply_key_normalizers, validate_key_normalizers
+    try:
+        src_norms = validate_key_normalizers(source_normalizers)
+        tgt_norms = validate_key_normalizers(target_normalizers)
+    except ValueError:
+        raise AutoDataGraphError("invalid_key_normalizer") from None
+    has_normalizers = bool(src_norms or tgt_norms)
+    norm_empty_source = 0
+    norm_empty_target = 0
+
     def collect_source(row, encoded):
-        reserve(sys.getsizeof(encoded) + 256, 'source_key_index')
-        source_keys[encoded] = (any(value is None for value in row), all(value is None for value in row))
+        nonlocal norm_empty_source
+        missing = any(value is None for value in row)
+        entirely_null = all(value is None for value in row)
+        effective_key = encoded
+        if src_norms and not missing:
+            try:
+                normalized = apply_key_normalizers(row, source_columns, src_norms)
+                effective_key = _key(normalized)
+            except AutoDataGraphError:
+                norm_empty_source += 1
+                missing = True
+        if effective_key not in source_keys:
+            reserve(sys.getsizeof(effective_key) + 256, 'source_key_index')
+            source_keys[effective_key] = (missing, entirely_null)
+        elif not missing and source_keys[effective_key][0]:
+            source_keys[effective_key] = (False, False)
 
     def collect_target(row, projected_key):
+        nonlocal norm_empty_target
         key_values = tuple(row[index] for index in target_key_indexes)
-        encoded = _key(key_values) if discriminator_columns else projected_key
+        if any(value is None for value in key_values):
+            encoded = _key(key_values) if (discriminator_columns or tgt_norms) else projected_key
+            if encoded not in target_bindings:
+                reserve(sys.getsizeof(encoded) + 256, 'target_key_index')
+                target_bindings[encoded] = 0
+            return
+        if tgt_norms:
+            try:
+                key_values = tuple(apply_key_normalizers(key_values, target_columns, tgt_norms))
+            except AutoDataGraphError:
+                norm_empty_target += 1
+                return
+            encoded = _key(key_values)
+        else:
+            encoded = _key(key_values) if discriminator_columns else projected_key
         if encoded not in target_bindings:
             reserve(sys.getsizeof(encoded) + 256, 'target_key_index')
             target_bindings[encoded] = 0
-        if any(value is None for value in key_values):
-            return
         # The full key+discriminator projection is checked for DISTINCT above;
         # each such tuple contributes exactly one binding. Only 0/1/many matters
         # for coverage, so per-key discriminator sets would duplicate the index.
@@ -275,10 +313,10 @@ def check_cross_source_reference(
                     if not coverage['consistent']:
                         raise AutoDataGraphError("cross_source_snapshot_unverified")
             read_projection(source_adapter, source_table, source_columns, predicate,
-                            source_coverage, collect_source, source_keys)
+                            source_coverage, collect_source, None if has_normalizers else source_keys)
             read_projection(target_adapter, target_table, target_projection, target_predicate,
                             target_coverage, collect_target,
-                            None if discriminator_columns else target_bindings)
+                            None if (discriminator_columns or has_normalizers) else target_bindings)
             for adapter, table, coverage in (
                 (source_adapter, source_table, source_coverage),
                 (target_adapter, target_table, target_coverage),
@@ -300,6 +338,13 @@ def check_cross_source_reference(
                 counts["unmatched" if not matches else "ambiguous" if matches > 1 else "unique_matches"] += 1
         # Snapshot-close failures cannot leave a successful publication signal.
         result.update(counts)
+        if has_normalizers:
+            non_null = max(0, counts["source_ref_tuples"] - counts["null_refs"])
+            matched_total = counts["unique_matches"] + counts["ambiguous"]
+            result["normalization_applied"] = True
+            result["normalized_overlap_rate"] = round(matched_total / non_null, 4) if non_null else 0.0
+            result["normalization_empty_source"] = norm_empty_source
+            result["normalization_empty_target"] = norm_empty_target
         result["complete"] = result["consistent"] = True
         result["confirmed"] = bool(counts["source_ref_tuples"]) and not any(
             counts[field] for field in ("null_refs", "unmatched", "ambiguous"))

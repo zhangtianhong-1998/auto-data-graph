@@ -1252,7 +1252,7 @@ onUnmounted(() => { generation++; detailController?.abort(); pollController?.abo
                       </tr>
                       <tr v-for="(m, mergeId) in visibleWorkflowState.merge_nodes" :key="mergeId">
                         <td><strong>{{ m.label || mergeId }}</strong> <span class="mono muted">{{ mergeId }}</span></td>
-                        <td><span class="badge amber">{{ m.merge_mode === 'merge_and_extract' ? '合并抽取节点' : '合并节点' }}</span></td>
+                        <td><span class="badge amber">{{ m.merge_mode === 'ontology_merge' ? '本体融合节点' : m.merge_mode === 'merge_and_extract' ? '合并抽取节点' : '合并节点' }}</span></td>
                         <td><span class="badge" :class="m.status === 'completed' ? 'green' : m.status === 'failed' ? 'red' : 'blue'">{{ m.status }}</span></td>
                         <td>{{ m.nodes ?? 0 }}</td>
                         <td>{{ m.edges ?? 0 }}</td>

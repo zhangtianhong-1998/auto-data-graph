@@ -396,6 +396,7 @@ def ontology_from_drafts(
                         identity_qualifiers=dict(m.identity_qualifiers),
                         hierarchy_position_roles=dict(m.hierarchy_position_roles),
                         context_columns=list(m.context_columns),
+                        key_normalizers={k: list(v) for k, v in (m.key_normalizers or {}).items()},
                         business_context=m.business_context.model_copy(deep=True),
                     )
                 mkey = canonical(om.model_dump(mode='json', by_alias=True, exclude={'mapping_id'}))
@@ -459,6 +460,7 @@ def ontology_from_drafts(
                     constant_properties=dict(rm.constant_properties),
                     hierarchy_position_roles=dict(rm.hierarchy_position_roles),
                     context_columns=list(rm.context_columns),
+                    key_normalizers={k: list(v) for k, v in (rm.key_normalizers or {}).items()},
                     business_context=rm.business_context.model_copy(deep=True),
                     source_key_columns=list(rm.source_key_columns),
                     target_key_columns=list(rm.target_key_columns),
@@ -690,6 +692,7 @@ def _extract_mappings_and_props_from_graph(
                         if v in {'node', 'source', 'target', 'parent', 'child'}
                     },
                     context_columns=[str(c) for c in (prov.get('context_columns') or []) if isinstance(c, str) and c],
+                    key_normalizers=dict(prov.get('key_normalizers') or {}) if isinstance(prov.get('key_normalizers'), dict) else {},
                     business_context=_safe_business_context(prov.get('business_context_mapping')),
                 )
             except Exception:
@@ -761,6 +764,7 @@ def _extract_mappings_and_props_from_graph(
                         if v in {'node', 'source', 'target', 'parent', 'child'}
                     },
                     context_columns=[str(c) for c in (prov.get('context_columns') or []) if isinstance(c, str) and c],
+                    key_normalizers=dict(prov.get('key_normalizers') or {}) if isinstance(prov.get('key_normalizers'), dict) else {},
                     business_context=_safe_business_context(prov.get('business_context_mapping')),
                     source_key_columns=src_keys,
                     target_key_columns=tgt_keys,
@@ -1066,6 +1070,7 @@ def ontology_to_draft(
                         identity_qualifiers=dict(m.identity_qualifiers),
                         hierarchy_position_roles=dict(m.hierarchy_position_roles),
                         context_columns=list(m.context_columns),
+                        key_normalizers={k: list(v) for k, v in (m.key_normalizers or {}).items()},
                         business_context=m.business_context.model_copy(deep=True),
                     )
                 )
@@ -1115,6 +1120,7 @@ def ontology_to_draft(
                     constant_properties=dict(m.constant_properties),
                     hierarchy_position_roles=dict(m.hierarchy_position_roles),
                     context_columns=list(m.context_columns),
+                    key_normalizers={k: list(v) for k, v in (m.key_normalizers or {}).items()},
                     business_context=m.business_context.model_copy(deep=True),
                     source_key_columns=list(m.source_key_columns),
                     target_key_columns=list(m.target_key_columns),

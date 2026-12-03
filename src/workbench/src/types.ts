@@ -66,7 +66,7 @@ export interface MergePolicyConfig {
 export interface WorkflowMergeNodeConfig {
   node_id: string
   label?: string | null
-  merge_mode: 'deterministic' | 'overlap_review' | 'merge_and_extract'
+  merge_mode: 'deterministic' | 'overlap_review' | 'merge_and_extract' | 'ontology_merge'
   source_ids: string[]
   source_table_overrides: Record<string, string[]>
   document_ids: string[] | null
@@ -517,12 +517,37 @@ export interface OntologyConsolidationSummary {
   collapsed_relation_families: number
 }
 
+export interface OntologyPitfall {
+  code: string
+  kind: string
+  severity: 'error' | 'warning' | 'info'
+  title: string
+  detail: string
+  targets: string[]
+  recommendation: string
+  suggested_action?: string
+  metadata?: Record<string, unknown>
+}
+
+export interface OntologyPitfallsReport {
+  pitfalls: OntologyPitfall[]
+  summary: {
+    total: number
+    errors: number
+    warnings: number
+    infos: number
+    by_code?: Record<string, number>
+    health: 'healthy' | 'needs_attention' | 'critical'
+  }
+}
+
 export interface OntologyResponse {
   ontology: OntologyVersionRecord | null
   spec_yaml?: string
   summary?: Record<string, unknown> | null
   variant_summary?: OntologyVariantSummary | null
   derived_stats?: OntologyDerivedStats | null
+  pitfalls?: OntologyPitfallsReport | null
   consolidation?: OntologyConsolidationSummary | null
   materialization?: OntologyMaterializationResult | null
   versions: OntologyVersionSummary[]

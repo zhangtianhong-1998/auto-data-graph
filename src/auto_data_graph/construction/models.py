@@ -50,10 +50,18 @@ class SourceMapping(StrictModel):
         description='Constant property -> endpoint whose physical hierarchy position the constant encodes. Use node on entities.')
     context_columns: list[str] = Field(default_factory=list, max_length=32,
         description='Authorized columns that identify a source-row context shared across mappings. Retained on each support, never added to entity identity. Use the same column set for related mappings.')
+    key_normalizers: dict[str, list[str]] = Field(default_factory=dict, max_length=32,
+        description='Optional safe declarative normalizers per key column (e.g. trim, upper, strip_prefix:KPI_, strip_leading_zeros, regex_extract:<pattern>).')
     # Existing snapshots and draft fingerprints use business_context on output.
     business_context: ApplicabilityMapping = Field(default_factory=ApplicabilityMapping,
         validation_alias=AliasChoices('applicability', 'business_context'),
         description='Optional applicability of this observation. Omit when no scope is documented; omitted scope is unknown. Row provenance and read permissions have separate fields.')
+
+    @field_validator('key_normalizers')
+    @classmethod
+    def check_key_normalizers(cls, value):
+        from .fusion import validate_key_normalizers
+        return validate_key_normalizers(value)
 
     @model_validator(mode='after')
     def unambiguous_property_sources(self):
@@ -78,6 +86,8 @@ class SourceMapping(StrictModel):
             data.pop('hierarchy_position_roles', None)
         if not self.identity_qualifiers:
             data.pop('identity_qualifiers', None)
+        if not self.key_normalizers:
+            data.pop('key_normalizers', None)
         return data
 
 
@@ -206,6 +216,21 @@ class EndpointLookup(StrictModel):
         description='one rejects matches to multiple distinct endpoint identities; many explicitly permits all observed matches for this input row.')
     on_missing: Literal['error', 'omit'] = Field(default='error',
         description='error diagnoses unmatched references; omit explicitly omits unmatched input rows and reports their count.')
+    key_normalizers: dict[str, list[str]] = Field(default_factory=dict, max_length=32,
+        description='Optional safe declarative normalizers per match/key column on the lookup table.')
+
+    @field_validator('key_normalizers')
+    @classmethod
+    def check_key_normalizers(cls, value):
+        from .fusion import validate_key_normalizers
+        return validate_key_normalizers(value)
+
+    @model_serializer(mode='wrap')
+    def omit_unused_normalizers(self, handler):
+        data = handler(self)
+        if not self.key_normalizers:
+            data.pop('key_normalizers', None)
+        return data
 
     @model_validator(mode='after')
     def unique_columns(self):

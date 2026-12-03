@@ -617,10 +617,15 @@ def execute_draft(draft, adapters, tables, *, goal=None, max_working_bytes=32 * 
             return 'n_' + digest('identity_domain_v1', definition.identity_domain, kind, identity_values(key))
         return 'n_' + digest(kind, identity_values(key))
 
-    def key_for(row, columns):
+    def key_for(row, columns, normalizers=None):
         key = [row[c] for c in columns]
         if any(v is None or v == '' for v in key):
             raise AutoDataGraphError('null_identity_key')
+        if normalizers:
+            from .fusion import apply_key_normalizers
+            key = apply_key_normalizers(key, columns, normalizers)
+            if any(v is None or v == '' for v in key):
+                raise AutoDataGraphError('null_identity_key')
         return key
 
     def charge_lookup(size):
@@ -639,35 +644,50 @@ def execute_draft(draft, adapters, tables, *, goal=None, max_working_bytes=32 * 
         lookup = getattr(mapping, end + '_lookup')
         if ((lookup is not None and lookup.source_id == '__base_graph__') or
                 (lookup is None and kind not in local_types)):
-            answers = inherited.resolve(kind, lookup, columns, key_for(row, columns), end,
+            answers = inherited.resolve(kind, lookup, columns, key_for(row, columns, mapping.key_normalizers), end,
                                         clock=clock, charge=charge_lookup, business_context=business_context,
                                         collect_witness=lambda: collect_projection_witnesses)
             lookup_matches += len(answers)
             lookup_omitted += int(not answers)
             return answers
         if lookup is None:
-            return [(key_for(row, columns), None)]
+            return [(key_for(row, columns, mapping.key_normalizers), None)]
         cache_key = canonical(lookup.model_dump(mode='json', by_alias=True))
         if cache_key not in lookup_indexes:
+            from .fusion import apply_key_normalizers
             index = defaultdict(list)
             for candidate in rows_for(lookup):
                 clock()
                 match = [candidate[c] for c in lookup.match_columns]
                 if any(v is None or v == '' for v in match):
                     continue
+                if lookup.key_normalizers:
+                    try:
+                        match = apply_key_normalizers(match, lookup.match_columns, lookup.key_normalizers)
+                    except AutoDataGraphError:
+                        continue
                 token = typed_key(match)
                 lookup_bytes += len(token.encode()) + 16
                 check_memory('lookup_index')
                 index[token].append(candidate)
             lookup_indexes[cache_key] = index
         values = [row[c] for c in columns]
+        if mapping.key_normalizers:
+            from .fusion import apply_key_normalizers
+            try:
+                values = apply_key_normalizers(values, columns, mapping.key_normalizers)
+            except AutoDataGraphError:
+                if lookup.on_missing == 'omit':
+                    lookup_omitted += 1
+                    return []
+                raise
         matched = lookup_indexes[cache_key].get(typed_key(values), [])
         if not matched:
             if lookup.on_missing == 'omit':
                 lookup_omitted += 1
                 return []
             raise AutoDataGraphError('lookup_reference_unmatched')
-        resolved = [(key_for(candidate, lookup.key_columns), candidate) for candidate in matched]
+        resolved = [(key_for(candidate, lookup.key_columns, lookup.key_normalizers), candidate) for candidate in matched]
         if lookup.cardinality == 'one' and len({typed_key(key) for key, _ in resolved}) > 1:
             raise AutoDataGraphError('lookup_reference_ambiguous')
         lookup_matches += len(resolved)
@@ -722,18 +742,31 @@ def execute_draft(draft, adapters, tables, *, goal=None, max_working_bytes=32 * 
             joint_projections[id(mapping)] = (joint, cache_key)
         joint, cache_key = joint_projections[id(mapping)]
         if cache_key not in joint_indexes:
+            from .fusion import apply_key_normalizers
             index = defaultdict(list)
             for detail in rows_for(joint):
                 clock()
-                values = [detail[c] for c in left.match_columns + right.match_columns]
-                if any(value is None or value == '' for value in values):
+                l_vals = [detail[c] for c in left.match_columns]
+                r_vals = [detail[c] for c in right.match_columns]
+                if any(value is None or value == '' for value in l_vals + r_vals):
                     continue
-                token = typed_key(values)
+                try:
+                    if left.key_normalizers:
+                        l_vals = apply_key_normalizers(l_vals, left.match_columns, left.key_normalizers)
+                    if right.key_normalizers:
+                        r_vals = apply_key_normalizers(r_vals, right.match_columns, right.key_normalizers)
+                except AutoDataGraphError:
+                    continue
+                token = typed_key(l_vals + r_vals)
                 charge_lookup(len(token.encode()) + 16)
                 index[token].append(detail)
             joint_indexes[cache_key] = index
         source_values = [row[c] for c in mapping.source_key_columns]
         target_values = [row[c] for c in mapping.target_key_columns]
+        if mapping.key_normalizers:
+            from .fusion import apply_key_normalizers
+            source_values = apply_key_normalizers(source_values, mapping.source_key_columns, mapping.key_normalizers)
+            target_values = apply_key_normalizers(target_values, mapping.target_key_columns, mapping.key_normalizers)
         details = joint_indexes[cache_key].get(typed_key(source_values + target_values), ())
         if not details:
             # Preserve the declared per-endpoint missing policy and report the joint mismatch separately.
@@ -746,8 +779,8 @@ def execute_draft(draft, adapters, tables, *, goal=None, max_working_bytes=32 * 
                 return
             raise AutoDataGraphError('lookup_joint_detail_unmatched')
         for detail in details:
-            source = key_for(detail, left.key_columns)
-            target = key_for(detail, right.key_columns)
+            source = key_for(detail, left.key_columns, left.key_normalizers)
+            target = key_for(detail, right.key_columns, right.key_normalizers)
             source_match = lookup_support(left, 'source', mapping.source_key_columns, source_values, source, detail,
                                           joint_mapping=joint)
             target_match = lookup_support(right, 'target', mapping.target_key_columns, target_values, target, detail,
@@ -767,6 +800,7 @@ def execute_draft(draft, adapters, tables, *, goal=None, max_working_bytes=32 * 
                 **({'hierarchy_position_roles': mapping.hierarchy_position_roles} if mapping.hierarchy_position_roles else {}),
                 **({'identity_qualifiers': mapping.identity_qualifiers} if mapping.identity_qualifiers else {}),
                 **({'context_columns': mapping.context_columns} if mapping.context_columns else {}),
+                **({'key_normalizers': dict(mapping.key_normalizers)} if getattr(mapping, 'key_normalizers', None) else {}),
                 'business_context_mapping': mapping.business_context.model_dump(mode='json')}
         header = workbook_ordinals.get((mapping.source_id, mapping.schema_name, mapping.table), {})
         ordinals = {c: header[c] for c in info['columns'] if c in header}
@@ -887,7 +921,8 @@ def execute_draft(draft, adapters, tables, *, goal=None, max_working_bytes=32 * 
                         support['display_columns'] = mapping.display_columns
                     for row in rows:
                         clock()
-                        key = key_for(row, mapping.key_columns)
+                        raw_key = [row[c] for c in mapping.key_columns]
+                        key = key_for(row, mapping.key_columns, mapping.key_normalizers)
                         node_id = identity(entity.type, key)
                         identity_context = identity_business_context(entity, dict(zip(entity.key_names, key)),
                                                                      dict(zip(entity.key_names, map(scalar_kind, key))))
@@ -899,6 +934,8 @@ def execute_draft(draft, adapters, tables, *, goal=None, max_working_bytes=32 * 
                         except AutoDataGraphError as exc:
                             error_diagnostic(exc, node_id=node_id, **location)
                             continue
+                        if mapping.key_normalizers and raw_key != key:
+                            current_support['raw_identity'] = dict(zip(entity.key_names, raw_key))
                         if entity.identity_evidence_refs:
                             current_support['evidence_refs'] = sorted(set(entity.identity_evidence_refs))
                         node = nodes.get(node_id)

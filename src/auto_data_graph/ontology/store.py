@@ -182,18 +182,26 @@ def ontology_db_path(output_dir: str | Path) -> Path:
 
 
 class OntologyStore:
-    """Versioned relational store for project ontologies backed by SQLite."""
+    """Versioned relational store for project ontologies backed by SQLite.
+
+    Initializes the SQLite file lazily on first write (or migration of an
+    existing file) so read-only checks never leave empty 0-row databases on disk.
+    """
 
     def __init__(self, path: str | Path):
         self.path = io_path(Path(path))
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
-            conn.executescript(_DDL)
-            self._migrate_columns(conn)
-            conn.execute(
-                "INSERT OR REPLACE INTO ontology_schema_meta(key, value) VALUES ('schema_version', ?)",
-                (str(ONTOLOGY_SCHEMA_VERSION),),
-            )
+        self._schema_ready = False
+
+    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
+        if self._schema_ready:
+            return
+        conn.executescript(_DDL)
+        self._migrate_columns(conn)
+        conn.execute(
+            "INSERT OR REPLACE INTO ontology_schema_meta(key, value) VALUES ('schema_version', ?)",
+            (str(ONTOLOGY_SCHEMA_VERSION),),
+        )
+        self._schema_ready = True
 
     @staticmethod
     def _migrate_columns(conn: sqlite3.Connection) -> None:
@@ -218,12 +226,15 @@ class OntologyStore:
                     conn.execute(f'ALTER TABLE {table} ADD COLUMN {col_name} {col_def}')
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, *, create: bool = True) -> Iterator[sqlite3.Connection]:
+        if create:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA foreign_keys = ON')
         conn.execute('PRAGMA journal_mode = WAL')
         try:
+            self._ensure_schema(conn)
             yield conn
             conn.commit()
         except Exception:
@@ -590,7 +601,9 @@ class OntologyStore:
         )
 
     def get_version(self, project_id: str, version_id: str) -> OntologyVersionRecord:
-        with self._connect() as conn:
+        if not self.path.is_file():
+            raise AutoDataGraphError('ontology_version_not_found')
+        with self._connect(create=False) as conn:
             row = conn.execute(
                 'SELECT * FROM ontology_version WHERE project_id = ? AND version_id = ?',
                 (project_id, version_id),
@@ -600,7 +613,9 @@ class OntologyStore:
             return self._load_record(conn, row)
 
     def get_active(self, project_id: str) -> OntologyVersionRecord | None:
-        with self._connect() as conn:
+        if not self.path.is_file():
+            return None
+        with self._connect(create=False) as conn:
             row = conn.execute(
                 "SELECT * FROM ontology_version WHERE project_id = ? AND status = 'active' ORDER BY seq DESC LIMIT 1",
                 (project_id,),
@@ -610,7 +625,9 @@ class OntologyStore:
             return self._load_record(conn, row)
 
     def get_latest(self, project_id: str) -> OntologyVersionRecord | None:
-        with self._connect() as conn:
+        if not self.path.is_file():
+            return None
+        with self._connect(create=False) as conn:
             row = conn.execute(
                 'SELECT * FROM ontology_version WHERE project_id = ? ORDER BY seq DESC LIMIT 1',
                 (project_id,),
@@ -620,7 +637,9 @@ class OntologyStore:
             return self._load_record(conn, row)
 
     def list_versions(self, project_id: str) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        if not self.path.is_file():
+            return []
+        with self._connect(create=False) as conn:
             rows = conn.execute(
                 """
                 SELECT v.*,

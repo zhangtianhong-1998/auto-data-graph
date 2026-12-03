@@ -73,4 +73,72 @@ describe('WorkflowEditor 物理表重叠校验与互斥重分配', () => {
     expect(assigned2.length).toBe(2)
     expect(new Set([...assigned1, ...assigned2]).size).toBe(4)
   })
+
+  it('区分共享桥接表（如公共 Excel）与完全重复分配：仅共享桥接表时展示蓝色提示并支持本体融合模式', async () => {
+    const sources: SourceConfig[] = [
+      { id: 'gauss_1', kind: 'gauss_database', allowed_tables: ['public.wide_a', 'public.wide_b'] },
+      { id: 'excel_1', kind: 'excel_workbook', allowed_tables: ['public.shared_bridge'] },
+    ]
+    const workflow = ref<WorkflowConfig | null>({
+      enabled: true,
+      max_parallel_workers: 2,
+      enable_co_projection: false,
+      units: [
+        {
+          unit_id: 'extract_1',
+          label: '财务宽表分支',
+          source_ids: ['gauss_1', 'excel_1'],
+          source_table_overrides: { gauss_1: ['public.wide_a'], excel_1: ['public.shared_bridge'] },
+          document_ids: null,
+          position: { x: 40, y: 40 },
+        },
+        {
+          unit_id: 'extract_2',
+          label: '组织宽表分支',
+          source_ids: ['gauss_1', 'excel_1'],
+          source_table_overrides: { gauss_1: ['public.wide_b'], excel_1: ['public.shared_bridge'] },
+          document_ids: null,
+          position: { x: 40, y: 180 },
+        },
+      ],
+      merge_nodes: [
+        { node_id: 'merge_1', label: '本体融合节点', merge_mode: 'ontology_merge', source_ids: [], source_table_overrides: {}, document_ids: null, position: { x: 340, y: 110 } },
+      ],
+      edges: [
+        { edge_id: 'e1', source: 'extract_1', target: 'merge_1' },
+        { edge_id: 'e2', source: 'extract_2', target: 'merge_1' },
+        { edge_id: 'e3', source: 'merge_1', target: 'output' },
+      ],
+    })
+
+    root = document.createElement('div')
+    document.body.append(root)
+    app = createApp({
+      render: () => h(WorkflowEditor, {
+        projectId: 'p1',
+        projects: [],
+        sources,
+        tables: [],
+        documents: [],
+        scopes: ['public'],
+        workflow: workflow.value,
+        inheritedGraphs: [],
+        locked: false,
+        dirty: false,
+        'onUpdate:workflow': (val: WorkflowConfig | null) => { workflow.value = val },
+      }),
+    })
+    app.mount(root)
+    await nextTick()
+
+    // No amber redundant-overlap warning when branches have distinct primary tables + shared bridge table
+    expect(root.querySelector('[data-testid="workflow-overlap-warning"]')).toBeNull()
+    const bridgeInfo = root.querySelector('[data-testid="workflow-shared-bridge-info"]')
+    expect(bridgeInfo).not.toBeNull()
+    expect(bridgeInfo?.textContent).toContain('已识别 1 张跨节点共享桥接表')
+    expect(bridgeInfo?.textContent).toContain('public.shared_bridge')
+    // Canvas merge card renders ontology_merge badge and description
+    expect(root.textContent).toContain('本体融合')
+    expect(root.textContent).toContain('本体层融合并建跨分支关联')
+  })
 })

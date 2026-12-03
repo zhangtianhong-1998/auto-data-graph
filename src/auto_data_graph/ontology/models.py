@@ -151,10 +151,17 @@ class OntologyMapping(StrictModel):
         default_factory=dict, max_length=32
     )
     context_columns: list[str] = Field(default_factory=list, max_length=32)
+    key_normalizers: dict[str, list[str]] = Field(default_factory=dict, max_length=32)
     business_context: ApplicabilityMapping = Field(
         default_factory=ApplicabilityMapping,
         validation_alias=AliasChoices('applicability', 'business_context'),
     )
+
+    @field_validator('key_normalizers')
+    @classmethod
+    def check_key_normalizers(cls, value):
+        from auto_data_graph.construction.fusion import validate_key_normalizers
+        return validate_key_normalizers(value)
 
     # Metadata column mapping fields
     column: str | None = None
@@ -290,7 +297,7 @@ class OntologyVersionRecord(StrictModel):
     project_id: str = Field(min_length=1, max_length=128)
     parent_version_id: str | None = None
     status: Literal['draft', 'validating', 'active', 'failed', 'archived'] = 'draft'
-    origin: Literal['discovered', 'manual_edit', 'owl_import', 'ossie_import', 'rollback'] = 'discovered'
+    origin: Literal['discovered', 'manual_edit', 'owl_import', 'ossie_import', 'rollback', 'workflow_merge'] = 'discovered'
     ontology_digest: str = Field(min_length=1)
     access_fingerprint: str = ''
     materialized_graph_version: str | None = None

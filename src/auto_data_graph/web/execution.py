@@ -114,7 +114,7 @@ def _workflow_table(output, rid, stamp):
     table = _fields(state, ('parent_run_id', 'resumed_from_run_id', 'terminal_ids', 'plan_mode', 'status',
                             'created_at', 'finished_at', 'recomposed_nodes'))
     node_fields = ('unit_id', 'node_id', 'run_id', 'label', 'status', 'merge_mode', 'model_calls', 'nodes',
-                   'edges', 'updated_at', 'error_code', 'failure_detail', 'reused', 'overlap_review')
+                   'edges', 'updated_at', 'error_code', 'failure_detail', 'reused', 'overlap_review', 'ontology_merge')
     counts = ('input_nodes', 'output_nodes', 'input_edges', 'output_edges', 'output_directed_endpoint_pairs',
               'output_multi_edge_pairs', 'output_endpoint_pair_excess', 'output_self_loop_edges',
               'source_replay_status', 'source_replay_collapsed_nodes',
@@ -833,7 +833,7 @@ class RunManager:
             # A merge-only run verifies its pinned inputs before reviewing or applying rules.
             verify_in_worker = (verify_checkpoints_in_background and action == 'rerun_node' and not legacy
                                 and not rerun.intersection(plan.extract_ids)
-                                and all(node.merge_mode in {'deterministic', 'overlap_review'} for node in config.workflow.merge_nodes
+                                and all(node.merge_mode in {'deterministic', 'overlap_review', 'ontology_merge'} for node in config.workflow.merge_nodes
                                         if node.node_id in rerun))
             if legacy:
                 # Before checkpoints existed there was one aggregate digest. Only
@@ -1229,6 +1229,13 @@ class RunManager:
                 pass
             return {"unit_id": node_key, **res}
 
+        from ..ontology.workflow_merge import (
+            capture_branch_ontology_contributor,
+            execute_ontology_merge_node,
+            ontology_merge_only_units,
+        )
+        ont_merge_units = ontology_merge_only_units(wf, plan)
+
         def run_unit(unit):
             if cancel_event.is_set():
                 with entry["state_lock"]:
@@ -1238,7 +1245,12 @@ class RunManager:
             unit_out = unit_output_path(config.output_dir, unit.unit_id, rid)
             unit_out.mkdir(parents=True, exist_ok=True)
             copy_frozen_inheritance(Path(config.output_dir) / "construction", unit_out / "construction")
-            unit_config = build_unit_config(config, unit, unit_output_dir=unit_out)
+            unit_config = build_unit_config(
+                config,
+                unit,
+                unit_output_dir=unit_out,
+                construction_target='structure' if unit.unit_id in ont_merge_units else None,
+            )
             return run_worker_config(unit.unit_id, units_state, unit_config)
 
         def check_publication_inputs():
@@ -1282,10 +1294,20 @@ class RunManager:
                             result = future.result()
                             if usable_result(result) and not cancel_event.is_set():
                                 out = unit_output_path(config.output_dir, uid, rid)
-                                contributor = load_unit_contributor(out, uid)
+                                scoped = build_unit_config(
+                                    config,
+                                    units_by_id[uid],
+                                    unit_output_dir=out,
+                                    construction_target='structure' if uid in ont_merge_units else None,
+                                )
+                                if uid in ont_merge_units:
+                                    contributor = capture_branch_ontology_contributor(
+                                        out, uid, scoped, source_credentials=source_credentials
+                                    )
+                                else:
+                                    contributor = load_unit_contributor(out, uid)
                                 if contributor is None:
                                     raise AutoDataGraphError('workflow_unit_publication_missing')
-                                scoped = build_unit_config(config, units_by_id[uid], unit_output_dir=out)
                                 if contributor['graph'].get('access_fingerprint') != access_fingerprint(scoped):
                                     raise AutoDataGraphError('graph_access_context_changed')
                                 require_partial_isolation(result, contributor['graph'])
@@ -1348,7 +1370,12 @@ class RunManager:
                         try:
                             c = (load_checkpoint(run_output_path(project, wf_state['artifact_outputs'][uid]), reused_artifacts[uid])
                                  if uid in reused_artifacts else fresh_contributors[uid])
-                            unit_config = build_unit_config(config, units_by_id[uid], unit_output_dir=out_dir)
+                            unit_config = build_unit_config(
+                                config,
+                                units_by_id[uid],
+                                unit_output_dir=out_dir,
+                                construction_target='structure' if uid in ont_merge_units else None,
+                            )
                             if uid in reused_artifacts:
                                 artifact = reused_artifacts[uid]
                                 root = run_output_path(project, wf_state['artifact_outputs'][uid]) / 'construction'
@@ -1410,7 +1437,40 @@ class RunManager:
 
                                 stage = 'merge_upstream'
                                 review = None
-                                if mnode.merge_mode == 'overlap_review':
+                                ontology_merge_report = None
+                                if mnode.merge_mode == 'ontology_merge':
+                                    stage = 'ontology_merge'
+                                    merge_nodes_state[mid].update(status='running', model_calls=0, updated_at=_now())
+                                    save_workflow_state(config.output_dir, wf_state)
+
+                                    def count_ont_merge_call():
+                                        with entry['state_lock']:
+                                            merge_nodes_state[mid]['model_calls'] += 1
+
+                                    unit_dirs = {}
+                                    for iid in in_ids:
+                                        if iid in attempts:
+                                            loc = wf_state.get('artifact_outputs', {}).get(iid)
+                                            base_out = run_output_path(project, loc) if loc else config.output_dir
+                                            unit_dirs[iid] = committed_unit_output(base_out, iid, attempts[iid])
+                                    merged_upstream, ontology_merge_report, _ = execute_ontology_merge_node(
+                                        pid,
+                                        config,
+                                        mnode,
+                                        node_inputs,
+                                        output_dir=config.output_dir,
+                                        unit_dirs=unit_dirs,
+                                        source_credentials=source_credentials,
+                                        model_api_key=model_api_key,
+                                        check_cancelled=check_cancelled,
+                                        on_model_call=count_ont_merge_call,
+                                        remaining_seconds=deadline - time.monotonic(),
+                                    )
+                                    merge_nodes_state[mid].update(
+                                        ontology_merge=ontology_merge_report,
+                                        model_calls=ontology_merge_report.get('model_calls', 0),
+                                    )
+                                elif mnode.merge_mode == 'overlap_review':
                                     from ..construction.workflow_overlap import merge_with_overlap_review
                                     stage = 'overlap_review'
                                     merge_nodes_state[mid].update(status='running', model_calls=0, updated_at=_now())

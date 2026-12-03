@@ -1,12 +1,74 @@
 """Deterministic, explicit identity fusion and source-observation preservation."""
 from copy import deepcopy
 from collections import defaultdict
+import re
 import unicodedata
 
 from auto_data_graph.contracts import canonical, digest
 from auto_data_graph.errors import AutoDataGraphError
 from auto_data_graph.runtime.config import FusionPolicyConfig
 from auto_data_graph.source_values import persisted_identity_key
+
+_SIMPLE_NORMALIZERS = frozenset({'trim', 'upper', 'lower', 'casefold', 'nfkc', 'strip_leading_zeros'})
+_MAX_NORMALIZER_OPS = 8
+_MAX_LITERAL_LEN = 64
+_MAX_REGEX_LEN = 128
+# Reject nested quantifiers, backreferences, and lookbehinds to eliminate ReDoS risk.
+_UNSAFE_REGEX_RE = re.compile(r'(\([^)]*[+*?][^)]*\)[+*?{])|(\\[1-9])|(\(\?<[=!])')
+
+
+def validate_normalizer_operations(operations) -> list[str]:
+    """Validate declarative, cross-dialect safe key/value normalization operations."""
+    if operations is None:
+        return []
+    if not isinstance(operations, (list, tuple)) or len(operations) > _MAX_NORMALIZER_OPS:
+        raise ValueError('invalid_key_normalizer')
+    validated: list[str] = []
+    for raw in operations:
+        if not isinstance(raw, str) or not raw:
+            raise ValueError('invalid_key_normalizer')
+        if raw in _SIMPLE_NORMALIZERS:
+            validated.append(raw)
+            continue
+        if raw.startswith('strip_prefix:'):
+            lit = raw[len('strip_prefix:'):]
+            if not lit or len(lit) > _MAX_LITERAL_LEN:
+                raise ValueError('invalid_key_normalizer')
+            validated.append(raw)
+            continue
+        if raw.startswith('strip_suffix:'):
+            lit = raw[len('strip_suffix:'):]
+            if not lit or len(lit) > _MAX_LITERAL_LEN:
+                raise ValueError('invalid_key_normalizer')
+            validated.append(raw)
+            continue
+        if raw.startswith('regex_extract:'):
+            pattern = raw[len('regex_extract:'):]
+            if not pattern or len(pattern) > _MAX_REGEX_LEN or _UNSAFE_REGEX_RE.search(pattern):
+                raise ValueError('invalid_key_normalizer')
+            try:
+                re.compile(pattern)
+            except re.error:
+                raise ValueError('invalid_key_normalizer') from None
+            validated.append(raw)
+            continue
+        raise ValueError('invalid_key_normalizer')
+    return validated
+
+
+def validate_key_normalizers(mapping) -> dict[str, list[str]]:
+    if not mapping:
+        return {}
+    if not isinstance(mapping, dict) or len(mapping) > 32:
+        raise ValueError('invalid_key_normalizer')
+    out: dict[str, list[str]] = {}
+    for col, ops in mapping.items():
+        if not isinstance(col, str) or not col.strip():
+            raise ValueError('invalid_key_normalizer')
+        cleaned = validate_normalizer_operations(ops)
+        if cleaned:
+            out[col] = cleaned
+    return out
 
 
 def normalize_value(value, operations):
@@ -17,13 +79,50 @@ def normalize_value(value, operations):
     for operation in operations:
         if operation == 'trim':
             value = value.strip()
+        elif operation == 'upper':
+            value = value.upper()
+        elif operation == 'lower':
+            value = value.lower()
         elif operation == 'casefold':
             value = value.casefold()
         elif operation == 'nfkc':
             value = unicodedata.normalize('NFKC', value)
+        elif operation == 'strip_leading_zeros':
+            stripped = value.lstrip('0')
+            value = stripped if stripped else ('0' if value else '')
+        elif operation.startswith('strip_prefix:'):
+            prefix = operation[len('strip_prefix:'):]
+            if value.startswith(prefix):
+                value = value[len(prefix):]
+        elif operation.startswith('strip_suffix:'):
+            suffix = operation[len('strip_suffix:'):]
+            if value.endswith(suffix):
+                value = value[:-len(suffix)]
+        elif operation.startswith('regex_extract:'):
+            pattern = operation[len('regex_extract:'):]
+            match = re.search(pattern, value)
+            if not match:
+                raise AutoDataGraphError('fusion_empty_normalized_value')
+            value = match.group(1) if match.lastindex else match.group(0)
+        else:
+            raise AutoDataGraphError('invalid_key_normalizer')
     if not value:
         raise AutoDataGraphError('fusion_empty_normalized_value')
     return value
+
+
+def apply_key_normalizers(values, columns, key_normalizers):
+    """Apply optional per-column declarative normalizers to an extracted key tuple."""
+    if not key_normalizers:
+        return list(values)
+    out = []
+    for val, col in zip(values, columns, strict=True):
+        ops = key_normalizers.get(col)
+        if ops and val is not None:
+            out.append(normalize_value(val, ops))
+        else:
+            out.append(val)
+    return out
 
 
 def merge_property_values(existing, incoming, seen):

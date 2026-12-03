@@ -12,6 +12,7 @@ from auto_data_graph.ontology import (
     OntologySpec,
     OntologyStore,
     consolidate_ontology_variants,
+    detect_ontology_pitfalls,
     enrich_ontology_display_names,
     export_ossie_bundle,
     export_owl_jsonld,
@@ -51,12 +52,14 @@ def _variant_summary(spec: OntologySpec) -> dict[str, int]:
 
 
 def _ontology_payload(record, *, store: OntologyStore, pid: str, config) -> dict[str, Any]:
+    derived = published_graph_type_counts(config.output_dir)
     return {
         'ontology': record.model_dump(mode='json', by_alias=True),
         'spec_yaml': ontology_to_yaml(record.spec),
         'summary': record.summary(),
         'variant_summary': _variant_summary(record.spec),
-        'derived_stats': published_graph_type_counts(config.output_dir),
+        'derived_stats': derived,
+        'pitfalls': detect_ontology_pitfalls(record.spec, derived_stats=derived),
         'versions': store.list_versions(pid),
     }
 
@@ -170,6 +173,21 @@ def register_ontology_routes(app, workspace, *, mutable, project_session, resolv
             return {
                 'active_version_id': active.version_id if active else None,
                 'versions': store.list_versions(pid),
+            }
+
+    @app.get('/api/projects/{pid}/ontology/pitfalls')
+    def get_ontology_pitfalls(pid: str, version: str | None = None):
+        with workspace.lock(pid):
+            workspace.get(pid)
+            config = workspace.result_config(pid)
+            store = OntologyStore(ontology_db_path(config.output_dir))
+            record = store.get_version(pid, version) if version else ensure_project_ontology(pid, config)
+            if record is None:
+                raise AutoDataGraphError('ontology_version_not_found')
+            derived = published_graph_type_counts(config.output_dir)
+            return {
+                'version_id': record.version_id,
+                **detect_ontology_pitfalls(record.spec, derived_stats=derived),
             }
 
     @app.put('/api/projects/{pid}/ontology')

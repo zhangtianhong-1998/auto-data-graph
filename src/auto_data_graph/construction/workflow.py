@@ -308,9 +308,12 @@ def build_unit_config(
     unit: WorkflowUnitConfig,
     *,
     unit_output_dir: str | Path,
+    construction_target: str | None = None,
 ) -> RunConfig:
     """Derive a scoped RunConfig for one parallel extract node without mutating the parent."""
     cloned = project_config.model_copy(deep=True)
+    if construction_target in {'structure', 'instances'}:
+        cloned.construction_target = construction_target
     _apply_scoped_inputs(
         cloned,
         source_ids=unit.source_ids,
@@ -600,13 +603,17 @@ def publish_premerged_graph(
         unit_attempts={uid: unit_attempts[uid] for uid in included_units if uid in unit_attempts},
     )
     try:
+        from auto_data_graph.ontology import OntologyStore, ontology_db_path
         from auto_data_graph.ontology.materialize import capture_ontology_from_workspace
-        capture_ontology_from_workspace(
-            project_config.isolation_domain or 'default',
-            root_output,
-            project_config,
-            graph=merged,
-        )
+        pid = project_config.isolation_domain or 'default'
+        existing_active = OntologyStore(ontology_db_path(root_output)).get_active(pid)
+        if existing_active is None or existing_active.origin != 'workflow_merge':
+            capture_ontology_from_workspace(
+                pid,
+                root_output,
+                project_config,
+                graph=merged,
+            )
     except Exception:
         pass
     return merge_summary
