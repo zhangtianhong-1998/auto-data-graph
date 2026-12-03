@@ -303,6 +303,24 @@ export interface RunProgressSnapshot {
   updated_at: string; elapsed_seconds: number; counters: Record<string, number>
   events: RunEvent[]; dropped_events: number
 }
+export interface RunOntologySummary {
+  version_id: string
+  status: string
+  origin: string
+  concept_count: number
+  relation_count: number
+  mapping_count: number
+  rule_count: number
+  variant_concepts: number
+  canonical_concept_families: number
+  variant_relations: number
+  canonical_relation_families: number
+  materialized_graph_version?: string | null
+  derived_nodes: number
+  derived_edges: number
+  concept_labels?: Record<string, string>
+  relation_labels?: Record<string, string>
+}
 export interface Run {
   run_id: string; project_id: string; status: 'queued' | 'running' | 'completed' | 'completed_with_gaps' | 'partial' | 'failed' | 'cancelled' | 'interrupted'
   stage: string; created_at: string; finished_at?: string; report?: unknown; error_code?: string
@@ -312,6 +330,7 @@ export interface Run {
   workflow_units?: string[]
   current_workflow_run_id?: string | null
   workflow_state?: WorkflowState | null
+  ontology_summary?: RunOntologySummary | null
   failure_detail?: WorkflowFailureDetail
   output_path?: string
   progress?: RunProgressSnapshot | null
@@ -320,6 +339,7 @@ export interface Run {
 
 export interface OntologyPropertySpec {
   name: string
+  display_name?: string
   datatype?: string
   description?: string
   iri?: string | null
@@ -333,6 +353,8 @@ export interface OntologyPropertySpec {
 export interface OntologyConceptSpec {
   concept_id?: string
   name: string
+  display_name?: string
+  original_type?: string | null
   kind?: 'entity' | 'value'
   description?: string
   iri?: string | null
@@ -351,6 +373,8 @@ export interface OntologyConceptSpec {
 export interface OntologyRelationSpec {
   relation_id?: string
   name: string
+  display_name?: string
+  original_type?: string | null
   source_concept: string
   target_concept: string
   description?: string
@@ -467,15 +491,45 @@ export interface OntologyMaterializationResult {
   }
 }
 
+export interface OntologyVariantSummary {
+  variant_concepts: number
+  canonical_concept_families: number
+  variant_relations: number
+  canonical_relation_families: number
+}
+
+export interface OntologyDerivedStats {
+  total_nodes: number
+  total_edges: number
+  entity_counts: Record<string, number>
+  relation_counts: Record<string, number>
+  definition_conflicts_count: number
+}
+
+export interface OntologyConsolidationSummary {
+  concepts_before: number
+  concepts_after: number
+  relations_before: number
+  relations_after: number
+  mappings_before: number
+  mappings_after: number
+  collapsed_concept_families: number
+  collapsed_relation_families: number
+}
+
 export interface OntologyResponse {
   ontology: OntologyVersionRecord | null
-  summary?: Record<string, unknown>
+  spec_yaml?: string
+  summary?: Record<string, unknown> | null
+  variant_summary?: OntologyVariantSummary | null
+  derived_stats?: OntologyDerivedStats | null
+  consolidation?: OntologyConsolidationSummary | null
   materialization?: OntologyMaterializationResult | null
   versions: OntologyVersionSummary[]
 }
 
 export interface OntologyExportResponse {
-  format: 'apache_ossie' | 'owl_turtle' | 'owl_jsonld'
+  format: 'apache_ossie' | 'owl_turtle' | 'owl_jsonld' | 'yaml'
   version_id: string
   files?: Record<string, string>
   content_type?: string

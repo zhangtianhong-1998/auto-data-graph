@@ -39,6 +39,7 @@ class OntologyProperty(StrictModel):
     """Logical attribute slot belonging to an OntologyConcept."""
 
     name: str = Field(min_length=1, max_length=128)
+    display_name: str = Field(default='', max_length=160)
     datatype: str = Field(default='String', min_length=1, max_length=64)
     description: str = Field(default='', max_length=4000)
     iri: str | None = Field(default=None, max_length=512)
@@ -53,7 +54,9 @@ class OntologyConcept(StrictModel):
     """Logical entity type or semantic value type in the unified ontology."""
 
     concept_id: str = Field(default='', max_length=160)
-    name: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=160)
+    display_name: str = Field(default='', max_length=160)
+    original_type: str | None = Field(default=None, max_length=160)
     kind: Literal['entity', 'value'] = 'entity'
     description: str = Field(default='', max_length=4000)
     iri: str | None = Field(default=None, max_length=512)
@@ -73,7 +76,7 @@ class OntologyConcept(StrictModel):
     @model_validator(mode='after')
     def normalize_and_validate(self):
         if not self.concept_id:
-            self.concept_id = _slug(self.name, 'concept')
+            object.__setattr__(self, 'concept_id', _slug(self.name, 'concept'))
         if len(set(self.key_names)) != len(self.key_names):
             raise ValueError('duplicate_identity_key_name')
         if len(set(self.identity_context_keys)) != len(self.identity_context_keys):
@@ -94,9 +97,11 @@ class OntologyRelation(StrictModel):
     """Typed semantic relationship connecting two OntologyConcepts."""
 
     relation_id: str = Field(default='', max_length=160)
-    name: str = Field(min_length=1, max_length=100)
-    source_concept: str = Field(min_length=1, max_length=100)
-    target_concept: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=160)
+    display_name: str = Field(default='', max_length=160)
+    original_type: str | None = Field(default=None, max_length=160)
+    source_concept: str = Field(min_length=1, max_length=160)
+    target_concept: str = Field(min_length=1, max_length=160)
     description: str = Field(default='', max_length=4000)
     iri: str | None = Field(default=None, max_length=512)
     relation_role: Literal['auto', 'hierarchy', 'containment', 'dimension_slice', 'reference', 'association'] = 'auto'
@@ -112,7 +117,7 @@ class OntologyRelation(StrictModel):
     @model_validator(mode='after')
     def normalize_id(self):
         if not self.relation_id:
-            self.relation_id = _slug(self.name, 'relation')
+            object.__setattr__(self, 'relation_id', _slug(self.name, 'relation'))
         return self
 
 
@@ -172,7 +177,8 @@ class OntologyMapping(StrictModel):
     @model_validator(mode='after')
     def normalize_and_check(self):
         if self.target_kind == 'metadata_column':
-            self.mapping_kind = 'metadata_column'
+            if self.mapping_kind != 'metadata_column':
+                object.__setattr__(self, 'mapping_kind', 'metadata_column')
             if not self.column:
                 raise ValueError('metadata_column_requires_column')
         elif self.target_kind == 'entity':
@@ -196,7 +202,7 @@ class OntologyMapping(StrictModel):
                 self.target_key_columns,
                 self.predicate,
             ]
-            self.mapping_id = 'map_' + digest(basis)[:16]
+            object.__setattr__(self, 'mapping_id', 'map_' + digest(basis)[:16])
         return self
 
 
@@ -216,7 +222,11 @@ class OntologyRule(StrictModel):
     @model_validator(mode='after')
     def normalize_id(self):
         if not self.rule_id:
-            self.rule_id = 'rule_' + digest(self.rule_kind, self.target_id or '', self.name, self.expression)[:16]
+            object.__setattr__(
+                self,
+                'rule_id',
+                'rule_' + digest(self.rule_kind, self.target_id or '', self.name, self.expression)[:16],
+            )
         return self
 
 

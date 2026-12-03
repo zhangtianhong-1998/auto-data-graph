@@ -11,12 +11,18 @@ from auto_data_graph.errors import AutoDataGraphError
 from auto_data_graph.ontology import (
     OntologySpec,
     OntologyStore,
+    consolidate_ontology_variants,
+    enrich_ontology_display_names,
     export_ossie_bundle,
     export_owl_jsonld,
     export_owl_turtle,
     import_ossie_bundle,
     import_owl,
     ontology_db_path,
+    ontology_from_yaml,
+    ontology_to_yaml,
+    published_graph_type_counts,
+    strip_definition_variant,
 )
 from auto_data_graph.ontology.materialize import (
     ensure_project_ontology,
@@ -25,10 +31,48 @@ from auto_data_graph.ontology.materialize import (
 from .execution import read_metadata
 
 
+def _variant_summary(spec: OntologySpec) -> dict[str, int]:
+    concept_families = {c.original_type or strip_definition_variant(c.name) for c in spec.concepts}
+    relation_families = {r.original_type or strip_definition_variant(r.name) for r in spec.relations}
+    variant_concepts = sum(
+        1 for c in spec.concepts
+        if bool(c.original_type) or strip_definition_variant(c.name) != c.name
+    )
+    variant_relations = sum(
+        1 for r in spec.relations
+        if bool(r.original_type) or strip_definition_variant(r.name) != r.name
+    )
+    return {
+        'variant_concepts': variant_concepts,
+        'canonical_concept_families': len(concept_families),
+        'variant_relations': variant_relations,
+        'canonical_relation_families': len(relation_families),
+    }
+
+
+def _ontology_payload(record, *, store: OntologyStore, pid: str, config) -> dict[str, Any]:
+    return {
+        'ontology': record.model_dump(mode='json', by_alias=True),
+        'spec_yaml': ontology_to_yaml(record.spec),
+        'summary': record.summary(),
+        'variant_summary': _variant_summary(record.spec),
+        'derived_stats': published_graph_type_counts(config.output_dir),
+        'versions': store.list_versions(pid),
+    }
+
+
 class UpdateOntologyRequest(BaseModel):
-    spec: dict[str, Any]
+    spec: dict[str, Any] | None = None
+    spec_yaml: str | None = None
     auto_materialize: bool = True
+    activate: bool = False
     parent_version_id: str | None = None
+
+
+class ConsolidateVariantsRequest(BaseModel):
+    version_id: str | None = None
+    auto_materialize: bool = False
+    activate: bool = False
 
 
 class MaterializeOntologyRequest(BaseModel):
@@ -105,12 +149,15 @@ def register_ontology_routes(app, workspace, *, mutable, project_session, resolv
             else:
                 record = ensure_project_ontology(pid, config)
             if record is None:
-                return {'ontology': None, 'versions': []}
-            return {
-                'ontology': record.model_dump(mode='json', by_alias=True),
-                'summary': record.summary(),
-                'versions': store.list_versions(pid),
-            }
+                return {
+                    'ontology': None,
+                    'spec_yaml': '',
+                    'summary': None,
+                    'variant_summary': None,
+                    'derived_stats': published_graph_type_counts(config.output_dir),
+                    'versions': [],
+                }
+            return _ontology_payload(record, store=store, pid=pid, config=config)
 
     @app.get('/api/projects/{pid}/ontology/versions')
     def list_ontology_versions(pid: str):
@@ -139,19 +186,26 @@ def register_ontology_routes(app, workspace, *, mutable, project_session, resolv
             store = OntologyStore(ontology_db_path(config.output_dir))
             active = store.get_active(pid)
             parent_id = data.parent_version_id or (active.version_id if active else None)
-            try:
-                spec = OntologySpec.model_validate(data.spec)
-            except Exception:
-                raise AutoDataGraphError('invalid_ontology_spec') from None
+            if data.spec_yaml is not None:
+                spec = ontology_from_yaml(data.spec_yaml)
+            elif data.spec is not None:
+                try:
+                    spec = OntologySpec.model_validate(data.spec)
+                except Exception:
+                    raise AutoDataGraphError('invalid_ontology_spec') from None
+            else:
+                raise AutoDataGraphError('invalid_ontology_spec')
+            spec = enrich_ontology_display_names(spec)
 
+            activate_now = bool(data.activate and not data.auto_materialize)
             created = store.create_version(
                 pid,
                 spec,
                 parent_version_id=parent_id,
-                status='draft',
+                status='active' if activate_now else 'draft',
                 origin='manual_edit',
                 access_fingerprint=access_fingerprint(config),
-                activate=False,
+                activate=activate_now,
             )
             materialization = None
             if data.auto_materialize:
@@ -166,10 +220,52 @@ def register_ontology_routes(app, workspace, *, mutable, project_session, resolv
                 created = store.get_version(pid, created.version_id)
 
             return versioned(pid, {
-                'ontology': created.model_dump(mode='json', by_alias=True),
-                'summary': created.summary(),
+                **_ontology_payload(created, store=store, pid=pid, config=config),
                 'materialization': materialization,
-                'versions': store.list_versions(pid),
+            })
+
+    @app.post('/api/projects/{pid}/ontology/consolidate-variants')
+    def consolidate_project_ontology_variants(
+        pid: str,
+        data: ConsolidateVariantsRequest | None = None,
+        x_workbench_session: str | None = Depends(project_session),
+        if_match: str | None = Header(default=None),
+    ):
+        req = data or ConsolidateVariantsRequest()
+        with workspace.lock(pid):
+            mutable(pid)
+            workspace.require_config_revision(pid, if_match)
+            config = workspace.result_config(pid)
+            store = OntologyStore(ontology_db_path(config.output_dir))
+            record = store.get_version(pid, req.version_id) if req.version_id else ensure_project_ontology(pid, config)
+            if record is None:
+                raise AutoDataGraphError('ontology_version_not_found')
+            consolidated, consolidation = consolidate_ontology_variants(record.spec)
+            activate_now = bool(req.activate and not req.auto_materialize)
+            created = store.create_version(
+                pid,
+                consolidated,
+                parent_version_id=record.version_id,
+                status='active' if activate_now else 'draft',
+                origin='manual_edit',
+                access_fingerprint=access_fingerprint(config),
+                activate=activate_now,
+            )
+            materialization = None
+            if req.auto_materialize:
+                sources, _ = resolved_credentials(pid, x_workbench_session, include_model=False)
+                materialization = materialize_ontology_version(
+                    pid,
+                    config,
+                    version_id=created.version_id,
+                    source_credentials=sources or None,
+                    activate=True,
+                )
+                created = store.get_version(pid, created.version_id)
+            return versioned(pid, {
+                **_ontology_payload(created, store=store, pid=pid, config=config),
+                'consolidation': consolidation,
+                'materialization': materialization,
             })
 
     @app.post('/api/projects/{pid}/ontology/materialize')
@@ -197,8 +293,7 @@ def register_ontology_routes(app, workspace, *, mutable, project_session, resolv
             record = store.get_version(pid, result['version_id'])
             return versioned(pid, {
                 'materialization': result,
-                'ontology': record.model_dump(mode='json', by_alias=True),
-                'versions': store.list_versions(pid),
+                **_ontology_payload(record, store=store, pid=pid, config=config),
             })
 
     @app.post('/api/projects/{pid}/ontology/versions/{version_id}/activate')
@@ -230,16 +325,14 @@ def register_ontology_routes(app, workspace, *, mutable, project_session, resolv
             else:
                 record = store.mark_status(pid, version_id, 'active', activate=True)
             return versioned(pid, {
-                'ontology': record.model_dump(mode='json', by_alias=True),
-                'summary': record.summary(),
+                **_ontology_payload(record, store=store, pid=pid, config=config),
                 'materialization': materialization,
-                'versions': store.list_versions(pid),
             })
 
     @app.get('/api/projects/{pid}/ontology/export')
     def export_ontology(
         pid: str,
-        format: Literal['ossie', 'owl_turtle', 'owl_jsonld'] = 'ossie',
+        format: Literal['ossie', 'owl_turtle', 'owl_jsonld', 'yaml'] = 'ossie',
         version: str | None = None,
     ):
         with workspace.lock(pid):
@@ -249,6 +342,13 @@ def register_ontology_routes(app, workspace, *, mutable, project_session, resolv
             record = store.get_version(pid, version) if version else ensure_project_ontology(pid, config)
             if record is None:
                 raise AutoDataGraphError('ontology_version_not_found')
+            if format == 'yaml':
+                return {
+                    'format': 'yaml',
+                    'version_id': record.version_id,
+                    'content_type': 'application/yaml',
+                    'content': ontology_to_yaml(record.spec),
+                }
             if format == 'ossie':
                 meta = read_metadata(workspace, pid)
                 bundle = export_ossie_bundle(record.spec, tables=meta.get('tables') or [])
@@ -323,10 +423,8 @@ def register_ontology_routes(app, workspace, *, mutable, project_session, resolv
                 created = store.get_version(pid, created.version_id)
 
             return versioned(pid, {
-                'ontology': created.model_dump(mode='json', by_alias=True),
-                'summary': created.summary(),
+                **_ontology_payload(created, store=store, pid=pid, config=config),
                 'materialization': materialization,
-                'versions': store.list_versions(pid),
             })
 
     @app.post('/api/projects/{pid}/ontology/retrieve')

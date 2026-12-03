@@ -178,3 +178,112 @@ def test_ontology_edit_auto_rematerialize_fail_closed_and_t_plus_1_refresh(tmp_p
         assert imp.status_code == 200, imp.text
         assert imp.json()['ontology']['origin'] == 'owl_import'
         assert len(imp.json()['ontology']['spec']['concepts']) == 2
+
+
+def test_yaml_edit_writes_back_to_relational_tables_and_consolidates_variants(tmp_path):
+    import sqlite3
+    import yaml
+
+    client, sources = _setup_project_with_wide_csvs(tmp_path)
+    with client:
+        etag = client.get('/api/projects/ontp/config').headers['etag']
+        seed = client.put(
+            '/api/projects/ontp/ontology',
+            headers={'If-Match': etag},
+            json={'spec': _base_ontology_spec(sources), 'auto_materialize': True},
+        )
+        assert seed.status_code == 200, seed.text
+
+        # 1. GET /ontology returns spec_yaml, derived_stats, and variant_summary
+        res = client.get('/api/projects/ontp/ontology')
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert 'spec_yaml' in data and 'concepts:' in data['spec_yaml']
+        assert data['derived_stats']['total_nodes'] == 4
+        assert data['derived_stats']['total_edges'] == 2
+        assert data['derived_stats']['entity_counts']['Metric'] == 2
+
+        # 2. Edit YAML with Chinese display_names and save -> writes atomically to SQLite tables
+        parsed = yaml.safe_load(data['spec_yaml'])
+        for c in parsed['concepts']:
+            if c['name'] == 'Metric':
+                c['display_name'] = '经营指标'
+            elif c['name'] == 'Department':
+                c['display_name'] = '业务部门'
+        for r in parsed['relations']:
+            if r['name'] == 'belongs_to':
+                r['display_name'] = '归属业务部门'
+        edited_yaml = yaml.safe_dump(parsed, allow_unicode=True, sort_keys=False)
+
+        etag = client.get('/api/projects/ontp/config').headers['etag']
+        put_res = client.put(
+            '/api/projects/ontp/ontology',
+            headers={'If-Match': etag},
+            json={'spec_yaml': edited_yaml, 'auto_materialize': False, 'activate': True},
+        )
+        assert put_res.status_code == 200, put_res.text
+        saved = put_res.json()
+        assert saved['ontology']['version_id'] == 'ont_v2'
+        assert saved['ontology']['status'] == 'active'
+        assert 'display_name: 经营指标' in saved['spec_yaml']
+
+        # Verify SQLite 6-table relational write-back directly
+        cfg = client.app.state.workspace.result_config('ontp')
+        db_path = Path(cfg.output_dir) / 'ontology' / 'ontology.sqlite'
+        conn = sqlite3.connect(str(db_path))
+        rows = dict(conn.execute(
+            "SELECT name, display_name FROM ontology_concept WHERE version_id = 'ont_v2'"
+        ).fetchall())
+        rel_rows = dict(conn.execute(
+            "SELECT name, display_name FROM ontology_relation WHERE version_id = 'ont_v2'"
+        ).fetchall())
+        mapping_count = conn.execute(
+            "SELECT COUNT(*) FROM ontology_mapping WHERE version_id = 'ont_v2'"
+        ).fetchone()[0]
+        conn.close()
+        assert rows['Metric'] == '经营指标'
+        assert rows['Department'] == '业务部门'
+        assert rel_rows['belongs_to'] == '归属业务部门'
+        assert mapping_count >= 4
+
+        # 3. Business graph display_schema immediately picks up Chinese labels from active ontology
+        graph_page = client.get('/api/projects/ontp/graph').json()
+        entity_labels = {e['name']: e.get('display_label') for e in graph_page['display_schema']['entity_types']}
+        rel_labels = {r['name']: r.get('display_label') for r in graph_page['display_schema']['relations']}
+        assert entity_labels['Metric'] == '经营指标'
+        assert entity_labels['Department'] == '业务部门'
+        assert rel_labels['belongs_to'] == '归属业务部门'
+
+        # 4. Add a __def_ variant via YAML, then collapse it via POST /consolidate-variants
+        parsed['concepts'].append({
+            'name': 'Metric__def_1234567890abcdef',
+            'original_type': 'Metric',
+            'display_name': '经营指标',
+            'key_names': ['item_code'],
+        })
+        etag = client.get('/api/projects/ontp/config').headers['etag']
+        v3_res = client.put(
+            '/api/projects/ontp/ontology',
+            headers={'If-Match': etag},
+            json={'spec_yaml': yaml.safe_dump(parsed, allow_unicode=True, sort_keys=False), 'auto_materialize': False, 'activate': True},
+        )
+        assert v3_res.status_code == 200, v3_res.text
+        assert v3_res.json()['variant_summary']['variant_concepts'] == 1
+
+        etag = client.get('/api/projects/ontp/config').headers['etag']
+        cons = client.post(
+            '/api/projects/ontp/ontology/consolidate-variants',
+            headers={'If-Match': etag},
+            json={'auto_materialize': False, 'activate': False},
+        )
+        assert cons.status_code == 200, cons.text
+        cons_data = cons.json()
+        assert cons_data['consolidation']['concepts_before'] == 3
+        assert cons_data['consolidation']['concepts_after'] == 2
+        assert cons_data['variant_summary']['variant_concepts'] == 0
+
+        # 5. Export editable YAML format
+        exp_yaml = client.get('/api/projects/ontp/ontology/export?format=yaml')
+        assert exp_yaml.status_code == 200
+        assert exp_yaml.json()['format'] == 'yaml'
+        assert 'display_name: 经营指标' in exp_yaml.json()['content']

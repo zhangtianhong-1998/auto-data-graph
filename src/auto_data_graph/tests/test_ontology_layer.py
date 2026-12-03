@@ -307,3 +307,290 @@ def test_owl_export_and_import_roundtrip_preserves_axioms(fmt):
     assert rmap['located_in'].inverse_of == 'hosts'
     assert rmap['connected_to'].is_symmetric is True
     assert imported.mappings == []  # OWL prior skeleton has no local table mappings yet
+
+
+def test_ontology_from_published_graph_reconstructs_mappings_and_chinese_names_without_drafts():
+    from auto_data_graph.ontology import ontology_from_published_graph
+
+    published_graph = {
+        'purpose': '财务报表指标与维度治理',
+        'definitions': {
+            'entities': [
+                {
+                    'type': 'report_item',
+                    'key_names': ['item_code'],
+                    'description': '财务报表指标项，用于经营分析',
+                    'surface_names': ['报表项', 'metric'],
+                },
+                {
+                    'type': 'customer_group_member',
+                    'key_names': ['cg_code'],
+                    'description': '客户群维度成员',
+                    'surface_names': ['客户群'],
+                },
+                {
+                    'type': 'metric_column_def',
+                    'key_names': ['source_id', 'schema', 'table', 'column'],
+                    'description': '度量列口径定义',
+                },
+            ],
+            'relations': [
+                {
+                    'type': 'report_item_parent_of',
+                    'source_type': 'report_item',
+                    'target_type': 'report_item',
+                    'relation_role': 'hierarchy',
+                    'hierarchy_orientation': 'parent_to_child',
+                    'acyclic': True,
+                    'description': '报表项上下级父子汇总关系',
+                },
+                {
+                    'type': 'report_item_sliced_by_cg',
+                    'source_type': 'report_item',
+                    'target_type': 'customer_group_member',
+                    'relation_role': 'dimension_slice',
+                    'description': '按客户群切片',
+                },
+            ],
+        },
+        'nodes': [
+            {
+                'id': 'n1',
+                'type': 'report_item',
+                'label': '营业收入',
+                'identity': {'item_code': 'REV'},
+                'properties': {'unit': ['万元']},
+                'supports': [
+                    {
+                        'scope_ref': 'public',
+                        'provenance': {
+                            'definition': 'report_item',
+                            'source': {'source_id': 'gauss_1', 'schema': 'public', 'table': 'fin_wide'},
+                            'key_columns': ['item_code'],
+                            'label_column': 'item_name',
+                            'property_columns': {'unit': 'unit_col'},
+                        },
+                    }
+                ],
+            },
+            {
+                'id': 'n2',
+                'type': 'customer_group_member',
+                'label': '政企客户',
+                'identity': {'cg_code': 'CG1'},
+                'supports': [
+                    {
+                        'scope_ref': 'public',
+                        'provenance': {
+                            'definition': 'customer_group_member',
+                            'source': {'source_id': 'gauss_1', 'schema': 'public', 'table': 'fin_wide'},
+                            'key_columns': ['cg_code'],
+                            'label_column': 'cg_name',
+                        },
+                    }
+                ],
+            },
+            {
+                'id': 'n3',
+                'type': 'metric_column_def',
+                'identity_origin': 'physical_column',
+                'label': '实际值',
+                'identity': {'source_id': 'gauss_1', 'schema': 'public', 'table': 'fin_wide', 'column': 'act_amt'},
+                'supports': [],
+            },
+        ],
+        'edges': [
+            {
+                'id': 'e1',
+                'type': 'report_item_sliced_by_cg',
+                'source': 'n1',
+                'target': 'n2',
+                'supports': [
+                    {
+                        'scope_ref': 'public',
+                        'provenance': {
+                            'definition': 'report_item_sliced_by_cg',
+                            'source': {'source_id': 'gauss_1', 'schema': 'public', 'table': 'fin_wide'},
+                            'source_key_columns': ['item_code'],
+                            'target_key_columns': ['cg_code'],
+                        },
+                    }
+                ],
+            },
+        ],
+    }
+
+    spec = ontology_from_published_graph(published_graph, name='WorkflowMergedOntology')
+    cmap = spec.concept_map()
+    rmap = spec.relation_map()
+
+    # Reconstructed Chinese display names even though display_schema was absent
+    assert cmap['report_item'].display_name == '报表项'
+    assert cmap['customer_group_member'].display_name == '客户群'
+    assert rmap['report_item_parent_of'].display_name == '上级包含'
+    assert '客户群' in rmap['report_item_sliced_by_cg'].display_name
+
+    # Reconstructed physical mappings (entity row, metadata_column, and relation) & properties
+    assert len(spec.mappings) == 4
+    kinds = {(m.target_kind, m.target_id, m.table) for m in spec.mappings}
+    assert ('entity', 'report_item', 'fin_wide') in kinds
+    assert ('entity', 'customer_group_member', 'fin_wide') in kinds
+    assert ('metadata_column', 'metric_column_def', 'fin_wide') in kinds
+    assert ('relation', 'report_item_sliced_by_cg', 'fin_wide') in kinds
+    prop_names = {p.name for p in cmap['report_item'].properties}
+    assert {'label', 'unit'} <= prop_names
+    assert cmap['report_item'].key_names == ['item_code']
+
+
+def test_yaml_codec_roundtrip_and_rejects_unsafe_anchors():
+    from auto_data_graph.errors import AutoDataGraphError
+    from auto_data_graph.ontology import ontology_from_yaml, ontology_to_yaml
+
+    _, _, drafts = _wide_tables_and_drafts()
+    spec = ontology_from_drafts(drafts, name='YamlRoundTrip')
+    spec.concepts[0].display_name = '组织部门'
+    spec.concepts[1].display_name = '核心指标'
+
+    yaml_text = ontology_to_yaml(spec)
+    assert 'display_name: 组织部门' in yaml_text
+    assert 'display_name: 核心指标' in yaml_text
+    parsed = ontology_from_yaml(yaml_text)
+    assert parsed.name == 'YamlRoundTrip'
+    assert parsed.concept_map()['部门'].display_name == '组织部门'
+    assert len(parsed.mappings) == len(spec.mappings)
+
+    # Reject anchors/aliases and custom YAML tags
+    with pytest.raises(AutoDataGraphError, match='yaml_alias_or_tag_forbidden'):
+        ontology_from_yaml('name: Bad\nconcepts: &ref []\nrelations: *ref\n')
+    with pytest.raises(AutoDataGraphError, match='yaml_alias_or_tag_forbidden'):
+        ontology_from_yaml('name: !!python/str Evil\nconcepts: []\n')
+
+
+def test_consolidate_ontology_variants_collapses_def_hash_duplicates():
+    from auto_data_graph.ontology import OntologyMapping, consolidate_ontology_variants
+
+    spec = OntologySpec(
+        name='NoisyOntology',
+        concepts=[
+            OntologyConcept(name='report_item', display_name='报表项', key_names=['code']),
+            OntologyConcept(
+                name='report_item__def_1234567890abcdef',
+                original_type='report_item',
+                display_name='报表项',
+                key_names=['code'],
+                surface_names=['经营指标'],
+            ),
+        ],
+        relations=[
+            OntologyRelation(
+                name='parent_of',
+                source_concept='report_item',
+                target_concept='report_item',
+                relation_role='hierarchy',
+            ),
+            OntologyRelation(
+                name='parent_of__def_abcdef0123456789',
+                original_type='parent_of',
+                source_concept='report_item__def_1234567890abcdef',
+                target_concept='report_item__def_1234567890abcdef',
+                relation_role='hierarchy',
+            ),
+        ],
+        mappings=[
+            OntologyMapping(
+                target_kind='entity', target_id='report_item',
+                source_id='s1', schema='public', table='t1', key_columns=['code'],
+            ),
+            OntologyMapping(
+                target_kind='entity', target_id='report_item__def_1234567890abcdef',
+                source_id='s1', schema='public', table='t1', key_columns=['code'],
+            ),
+        ],
+    )
+    cleaned, summary = consolidate_ontology_variants(spec)
+    assert summary['concepts_before'] == 2 and summary['concepts_after'] == 1
+    assert summary['relations_before'] == 2 and summary['relations_after'] == 1
+    assert summary['mappings_before'] == 2 and summary['mappings_after'] == 1
+    assert cleaned.concepts[0].name == 'report_item'
+    assert '经营指标' in cleaned.concepts[0].surface_names
+    assert cleaned.relations[0].name == 'parent_of'
+
+
+def test_sqlite_store_auto_migrates_legacy_db_missing_display_name(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / 'ontology' / 'ontology.sqlite'
+    db_path.parent.mkdir(parents=True)
+    # Create legacy schema without display_name / original_type columns
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        CREATE TABLE ontology_version (
+            version_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_version_id TEXT,
+            status TEXT NOT NULL, origin TEXT NOT NULL, name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL DEFAULT '',
+            rationale TEXT NOT NULL DEFAULT '', ontology_digest TEXT NOT NULL,
+            access_fingerprint TEXT NOT NULL DEFAULT '', prefixes_json TEXT NOT NULL DEFAULT '{}',
+            evidence_refs_json TEXT NOT NULL DEFAULT '[]', materialized_graph_version TEXT,
+            diagnostics_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, seq INTEGER NOT NULL
+        );
+        CREATE TABLE ontology_concept (
+            version_id TEXT NOT NULL, ordinal INTEGER NOT NULL, concept_id TEXT NOT NULL, name TEXT NOT NULL,
+            kind TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', iri TEXT,
+            extends_json TEXT NOT NULL DEFAULT '[]', key_names_json TEXT NOT NULL DEFAULT '[]',
+            identity_scope TEXT NOT NULL DEFAULT 'unknown', identity_domain TEXT,
+            identity_context_keys_json TEXT NOT NULL DEFAULT '[]',
+            identity_evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+            identity_explanations_json TEXT NOT NULL DEFAULT '[]',
+            surface_names_json TEXT NOT NULL DEFAULT '[]', disjoint_with_json TEXT NOT NULL DEFAULT '[]',
+            display_mode TEXT NOT NULL DEFAULT 'auto', materialization_mode TEXT NOT NULL DEFAULT 'materialized',
+            PRIMARY KEY (version_id, name)
+        );
+        CREATE TABLE ontology_property (
+            version_id TEXT NOT NULL, concept_name TEXT NOT NULL, ordinal INTEGER NOT NULL, name TEXT NOT NULL,
+            datatype TEXT NOT NULL DEFAULT 'String', description TEXT NOT NULL DEFAULT '', iri TEXT,
+            is_label INTEGER NOT NULL DEFAULT 0, is_alias INTEGER NOT NULL DEFAULT 0,
+            is_identity_qualifier INTEGER NOT NULL DEFAULT 0, qualifier_role TEXT,
+            nullable INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (version_id, concept_name, name)
+        );
+        CREATE TABLE ontology_relation (
+            version_id TEXT NOT NULL, ordinal INTEGER NOT NULL, relation_id TEXT NOT NULL, name TEXT NOT NULL,
+            source_concept TEXT NOT NULL, target_concept TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '', iri TEXT,
+            relation_role TEXT NOT NULL DEFAULT 'auto', hierarchy_orientation TEXT,
+            multiplicity TEXT, verbalizes_json TEXT NOT NULL DEFAULT '[]',
+            allow_self_links INTEGER NOT NULL DEFAULT 0, acyclic INTEGER NOT NULL DEFAULT 0,
+            is_transitive INTEGER NOT NULL DEFAULT 0, is_symmetric INTEGER NOT NULL DEFAULT 0,
+            inverse_of TEXT,
+            PRIMARY KEY (version_id, name)
+        );
+        CREATE TABLE ontology_mapping (
+            version_id TEXT NOT NULL, ordinal INTEGER NOT NULL, mapping_id TEXT NOT NULL, target_kind TEXT NOT NULL,
+            target_id TEXT NOT NULL, source_id TEXT NOT NULL, schema_name TEXT NOT NULL,
+            table_name TEXT NOT NULL, mapping_kind TEXT NOT NULL DEFAULT 'row',
+            payload_json TEXT NOT NULL,
+            PRIMARY KEY (version_id, mapping_id)
+        );
+        CREATE TABLE ontology_rule (
+            version_id TEXT NOT NULL, ordinal INTEGER NOT NULL, rule_id TEXT NOT NULL, rule_kind TEXT NOT NULL,
+            target_id TEXT, name TEXT NOT NULL, expression TEXT NOT NULL,
+            dialect TEXT NOT NULL DEFAULT 'ossie', description TEXT NOT NULL DEFAULT '',
+            trigger_keywords_json TEXT NOT NULL DEFAULT '[]',
+            evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+            PRIMARY KEY (version_id, rule_id)
+        );
+    """)
+    conn.close()
+
+    store = OntologyStore(db_path)
+    created = store.create_version(
+        'legacy_p',
+        OntologySpec(
+            name='Migrated',
+            concepts=[OntologyConcept(name='metric', display_name='指标', key_names=['code'])],
+        ),
+        activate=True,
+    )
+    loaded = store.get_active('legacy_p')
+    assert loaded is not None and loaded.version_id == created.version_id
+    assert loaded.spec.concepts[0].display_name == '指标'

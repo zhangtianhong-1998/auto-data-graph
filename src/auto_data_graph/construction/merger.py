@@ -469,7 +469,7 @@ def _merge_contributor_nodes_and_edges(
                 if ckind == 'base':
                     # Bases are processed first. Keep the published presentation
                     # when a new table extends an otherwise compatible definition.
-                    frozen_presentation[key] = {k: merged[k] for k in ('description', 'display_mode') if merged.get(k)}
+                    frozen_presentation[key] = {k: merged[k] for k in ('description', 'display_name', 'display_mode') if merged.get(k)}
                 elif key in frozen_presentation:
                     merged.update(frozen_presentation[key])
                 definitions[category][copied['type']] = merged

@@ -11,11 +11,14 @@ Handles:
 from __future__ import annotations
 
 from collections import OrderedDict
+import re
 from typing import Any, Sequence
 
 from auto_data_graph.construction.models import (
     COLUMN_IDENTITY_NAMES,
     ApplicabilityMapping,
+    ColumnEndpoint,
+    EndpointLookup,
     EntityDefinition,
     EntityMapping,
     GraphDraft,
@@ -32,6 +35,207 @@ from .models import (
     OntologyRelation,
     OntologySpec,
 )
+
+_DEF_VARIANT_RE = re.compile(r'__def_[0-9a-f]{8,}$', re.I)
+_CJK_RE = re.compile(r'[\u4e00-\u9fff]')
+_GENERIC_ZH_TERMS = frozenset({'产品', '行业', '客户', '市场', '地区', '区域', '指标', '组织', '成员', '维度', '分类'})
+
+
+def strip_definition_variant(name: str) -> str:
+    """Strip `__def_<hex>` variant suffix to recover the canonical family name."""
+    return _DEF_VARIANT_RE.sub('', str(name or '').strip())
+
+
+def _has_cjk(text: str) -> bool:
+    return bool(_CJK_RE.search(text or ''))
+
+
+def _lead_chinese_clause(description: str) -> str:
+    """Extract a clean short Chinese concept label from the leading clause of a description."""
+    text = (description or '').strip()
+    if not text or not _has_cjk(text):
+        return ''
+    head = re.split(r'[（(。，,：:；;。\n]', text, maxsplit=1)[0].strip()
+    head = re.sub(r'(?:维度)?成员$', '', head).strip()
+    head = re.sub(r'维度$', '', head).strip()
+    if 1 <= len(head) <= 18 and _has_cjk(head):
+        return head
+    return ''
+
+
+def _display_schema_map(display_schema: dict[str, Any] | None, category: str) -> dict[str, str]:
+    if not isinstance(display_schema, dict):
+        return {}
+    out: dict[str, str] = {}
+    for item in display_schema.get(category) or []:
+        if isinstance(item, dict) and item.get('name') and item.get('display_label'):
+            out[str(item['name'])] = str(item['display_label']).strip()
+    return out
+
+
+def derive_concept_display_name(
+    name: str,
+    *,
+    display_name: str = '',
+    surface_names: Sequence[str] = (),
+    description: str = '',
+    display_schema: dict[str, Any] | None = None,
+) -> str:
+    """Choose a concise Chinese business display name for an ontology concept."""
+    if display_name and display_name.strip():
+        return display_name.strip()
+    family = strip_definition_variant(name)
+    schema_map = _display_schema_map(display_schema, 'entity_types')
+    if name in schema_map and _has_cjk(schema_map[name]):
+        return schema_map[name]
+    if family in schema_map and _has_cjk(schema_map[family]):
+        return schema_map[family]
+    if _has_cjk(family):
+        return family
+
+    # Prefer a specific Chinese term from surface_names (avoiding overly generic 2-char words when richer terms exist).
+    cjk_surfaces = [s.strip() for s in surface_names if isinstance(s, str) and s.strip() and _has_cjk(s)]
+    if cjk_surfaces:
+        specific = [s for s in cjk_surfaces if s not in _GENERIC_ZH_TERMS and 2 <= len(s) <= 14]
+        pool = specific or [s for s in cjk_surfaces if len(s) <= 16] or cjk_surfaces
+        # Prefer moderate specificity (3-8 chars) cleanly without noisy suffixes like "成员"/"编码".
+        def _rank(term: str) -> tuple[int, int, str]:
+            noisy = 1 if term.endswith(('编码', '维度', '成员', '树节点')) else 0
+            length_penalty = 0 if 2 <= len(term) <= 8 else abs(len(term) - 5)
+            return (noisy, length_penalty, term)
+        return sorted(pool, key=_rank)[0]
+
+    lead = _lead_chinese_clause(description)
+    if lead:
+        return lead
+    return family
+
+
+def derive_relation_display_name(
+    name: str,
+    *,
+    source_label: str,
+    target_label: str,
+    display_name: str = '',
+    relation_role: str = 'auto',
+    hierarchy_orientation: str | None = None,
+    description: str = '',
+    display_schema: dict[str, Any] | None = None,
+) -> str:
+    """Choose a concise Chinese business display name for an ontology relation."""
+    if display_name and display_name.strip():
+        return display_name.strip()
+    family = strip_definition_variant(name)
+    schema_map = _display_schema_map(display_schema, 'relations')
+    if name in schema_map and _has_cjk(schema_map[name]):
+        return schema_map[name]
+    if family in schema_map and _has_cjk(schema_map[family]):
+        return schema_map[family]
+    if _has_cjk(family):
+        return family
+
+    lower = family.lower()
+    if relation_role == 'hierarchy' or 'parent_of' in lower:
+        if source_label == target_label:
+            return '下属层级' if hierarchy_orientation == 'child_to_parent' else '上级包含'
+        return f'下辖{target_label}' if hierarchy_orientation != 'child_to_parent' else f'归属{target_label}'
+    if relation_role == 'containment' or '_contains_' in lower:
+        return f'包含{target_label}'
+    if relation_role == 'dimension_slice' or '_sliced_by_' in lower:
+        return f'按{target_label}切片'
+    if relation_role == 'reference' or 'measure' in lower:
+        if 'measure' in lower or '度量' in target_label or '口径' in target_label:
+            return '使用度量口径'
+        return f'引用{target_label}'
+    if 'observed_in' in lower or 'period' in lower:
+        return f'观测于{target_label}'
+
+    lead = _lead_chinese_clause(description)
+    if lead and len(lead) <= 12:
+        return lead
+    return f'关联{target_label}'
+
+
+def enrich_ontology_display_names(
+    spec: OntologySpec,
+    *,
+    display_schema: dict[str, Any] | None = None,
+) -> OntologySpec:
+    """Populate missing Chinese display_name & original_type across an OntologySpec."""
+    concepts_out: list[OntologyConcept] = []
+    label_by_concept: dict[str, str] = {}
+    for c in spec.concepts:
+        family = c.original_type or strip_definition_variant(c.name)
+        dname = derive_concept_display_name(
+            c.name,
+            display_name=c.display_name,
+            surface_names=c.surface_names,
+            description=c.description,
+            display_schema=display_schema,
+        )
+        label_by_concept[c.name] = dname
+        concepts_out.append(
+            c.model_copy(
+                update={
+                    'display_name': dname,
+                    'original_type': family if family != c.name else c.original_type,
+                }
+            )
+        )
+
+    relations_out: list[OntologyRelation] = []
+    for r in spec.relations:
+        family = r.original_type or strip_definition_variant(r.name)
+        src_lbl = label_by_concept.get(r.source_concept, strip_definition_variant(r.source_concept))
+        tgt_lbl = label_by_concept.get(r.target_concept, strip_definition_variant(r.target_concept))
+        dname = derive_relation_display_name(
+            r.name,
+            source_label=src_lbl,
+            target_label=tgt_lbl,
+            display_name=r.display_name,
+            relation_role=r.relation_role,
+            hierarchy_orientation=r.hierarchy_orientation,
+            description=r.description,
+            display_schema=display_schema,
+        )
+        relations_out.append(
+            r.model_copy(
+                update={
+                    'display_name': dname,
+                    'original_type': family if family != r.name else r.original_type,
+                }
+            )
+        )
+    return spec.model_copy(update={'concepts': concepts_out, 'relations': relations_out})
+
+
+def build_display_schema(spec: OntologySpec) -> dict[str, Any]:
+    """Build a Workbench-compatible display_schema payload from an OntologySpec."""
+    enriched = enrich_ontology_display_names(spec)
+    entity_types = [
+        {
+            'name': c.name,
+            'display_label': c.display_name or strip_definition_variant(c.name),
+            'description': c.description,
+        }
+        for c in enriched.concepts
+    ]
+    relations = [
+        {
+            'name': r.name,
+            'display_label': r.display_name or strip_definition_variant(r.name),
+            'description': r.description,
+        }
+        for r in enriched.relations
+    ]
+    properties: list[dict[str, Any]] = []
+    seen_props: set[str] = set()
+    for c in enriched.concepts:
+        for p in c.properties:
+            if p.display_name and p.name not in seen_props:
+                seen_props.add(p.name)
+                properties.append({'name': p.name, 'display_label': p.display_name, 'description': p.description})
+    return {'entity_types': entity_types, 'relations': relations, 'properties': properties}
 
 
 def _merge_unique(left: list[str], right: list[str]) -> list[str]:
@@ -106,6 +310,7 @@ def ontology_from_drafts(
             if entry is None:
                 entry = {
                     'name': entity.type,
+                    'display_name': str(getattr(entity, 'display_name', '') or ''),
                     'description': entity.description,
                     'key_names': list(entity.key_names),
                     'identity_scope': entity.identity_scope,
@@ -119,6 +324,8 @@ def ontology_from_drafts(
                 }
                 concepts[entity.type] = entry
             else:
+                if not entry.get('display_name') and getattr(entity, 'display_name', ''):
+                    entry['display_name'] = str(getattr(entity, 'display_name', ''))
                 if not entry['description'] and entity.description:
                     entry['description'] = entity.description
                 if entry['identity_scope'] == 'unknown' and entity.identity_scope != 'unknown':
@@ -217,6 +424,7 @@ def ontology_from_drafts(
             if rentry is None:
                 relations[rel.type] = {
                     'name': rel.type,
+                    'display_name': str(getattr(rel, 'display_name', '') or ''),
                     'source_concept': rel.source_type,
                     'target_concept': rel.target_type,
                     'description': rel.description,
@@ -227,6 +435,8 @@ def ontology_from_drafts(
                     'verbalizes': [f'{{{rel.source_type}}} {rel.type} {{{rel.target_type}}}'],
                 }
             else:
+                if not rentry.get('display_name') and getattr(rel, 'display_name', ''):
+                    rentry['display_name'] = str(getattr(rel, 'display_name', ''))
                 if not rentry['description'] and rel.description:
                     rentry['description'] = rel.description
                 if rentry['relation_role'] == 'auto' and rel.relation_role != 'auto':
@@ -267,6 +477,8 @@ def ontology_from_drafts(
     concept_models = [
         OntologyConcept(
             name=c['name'],
+            display_name=c.get('display_name', ''),
+            original_type=strip_definition_variant(c['name']) if strip_definition_variant(c['name']) != c['name'] else None,
             kind='entity',
             description=c['description'],
             key_names=c['key_names'],
@@ -284,6 +496,8 @@ def ontology_from_drafts(
     relation_models = [
         OntologyRelation(
             name=r['name'],
+            display_name=r.get('display_name', ''),
+            original_type=strip_definition_variant(r['name']) if strip_definition_variant(r['name']) != r['name'] else None,
             source_concept=r['source_concept'],
             target_concept=r['target_concept'],
             description=r['description'],
@@ -296,7 +510,7 @@ def ontology_from_drafts(
         for r in relations.values()
     ]
 
-    return OntologySpec(
+    spec = OntologySpec(
         name=name,
         description=description,
         purpose=purpose or ('; '.join(purposes)[:4000] if purposes else ''),
@@ -307,6 +521,263 @@ def ontology_from_drafts(
         evidence_refs=evidence_refs,
         rationale='\n'.join(rationales)[:8000] if rationales else '',
     )
+    return enrich_ontology_display_names(spec)
+
+
+def _safe_business_context(raw: Any) -> ApplicabilityMapping:
+    if isinstance(raw, ApplicabilityMapping):
+        return raw.model_copy(deep=True)
+    if isinstance(raw, dict):
+        try:
+            return ApplicabilityMapping.model_validate(raw)
+        except Exception:
+            pass
+    return ApplicabilityMapping()
+
+
+def _safe_lookup(raw: Any) -> EndpointLookup | None:
+    if isinstance(raw, EndpointLookup):
+        return raw.model_copy(deep=True)
+    if isinstance(raw, dict):
+        try:
+            return EndpointLookup.model_validate(raw)
+        except Exception:
+            pass
+    return None
+
+
+def _safe_column_endpoint(raw: Any) -> ColumnEndpoint | None:
+    if isinstance(raw, ColumnEndpoint):
+        return raw.model_copy(deep=True)
+    if isinstance(raw, dict):
+        try:
+            return ColumnEndpoint.model_validate(raw)
+        except Exception:
+            pass
+    return None
+
+
+def _extract_mappings_and_props_from_graph(
+    graph: dict[str, Any],
+    concepts_by_name: dict[str, OntologyConcept],
+    relations_by_name: dict[str, OntologyRelation],
+    existing_mappings: list[OntologyMapping],
+) -> tuple[dict[str, OrderedDict[str, OntologyProperty]], list[OntologyMapping]]:
+    """Reconstruct verified physical mappings & properties from published node/edge supports.
+
+    Parallel workflow publications store merged definitions + Parquet nodes/edges
+    without copying per-unit manifest drafts. Reading support provenance ensures
+    ontology_mapping and ontology_property are never empty on merged graphs.
+    """
+    props_by_concept: dict[str, OrderedDict[str, OntologyProperty]] = {
+        cname: OrderedDict((p.name, p.model_copy(deep=True)) for p in concept.properties)
+        for cname, concept in concepts_by_name.items()
+    }
+    mappings = list(existing_mappings)
+    seen_mapping_keys: set[str] = {
+        canonical(m.model_dump(mode='json', by_alias=True, exclude={'mapping_id'}))
+        for m in mappings
+    }
+
+    for node in graph.get('nodes') or []:
+        if not isinstance(node, dict):
+            continue
+        ntype = str(node.get('type') or '').strip()
+        if ntype not in concepts_by_name:
+            continue
+        props = props_by_concept[ntype]
+        is_col_node = node.get('identity_origin') == 'physical_column'
+
+        if is_col_node:
+            ident = node.get('identity') if isinstance(node.get('identity'), dict) else {}
+            sid = str(ident.get('source_id') or '').strip()
+            sch = str(ident.get('schema') or 'public').strip() or 'public'
+            tbl = str(ident.get('table') or '').strip()
+            col = str(ident.get('column') or '').strip()
+            if sid and tbl and col:
+                try:
+                    om = OntologyMapping(
+                        target_kind='metadata_column',
+                        target_id=ntype,
+                        source_id=sid,
+                        schema=sch,
+                        table=tbl,
+                        mapping_kind='metadata_column',
+                        column=col,
+                        label=str(node.get('display_label') or node.get('label') or '') or None,
+                        aliases=[str(a) for a in (node.get('aliases') or []) if a][:32],
+                    )
+                    mkey = canonical(om.model_dump(mode='json', by_alias=True, exclude={'mapping_id'}))
+                    if mkey not in seen_mapping_keys:
+                        seen_mapping_keys.add(mkey)
+                        mappings.append(om)
+                except Exception:
+                    pass
+            continue
+
+        for sup in node.get('supports') or []:
+            if not isinstance(sup, dict):
+                continue
+            prov = sup.get('provenance')
+            if not isinstance(prov, dict):
+                continue
+            src = prov.get('source') if isinstance(prov.get('source'), dict) else {}
+            sid = str(src.get('source_id') or '').strip()
+            sch = str(src.get('schema') or 'public').strip() or 'public'
+            tbl = str(src.get('table') or '').strip()
+            key_cols = [str(c) for c in (prov.get('key_columns') or []) if isinstance(c, str) and c]
+            if not (sid and tbl and key_cols):
+                continue
+
+            prop_cols = {
+                str(k): str(v)
+                for k, v in (prov.get('property_columns') or {}).items()
+                if isinstance(k, str) and isinstance(v, str) and k and v
+            }
+            const_props = {
+                str(k): v
+                for k, v in (prov.get('constant_properties') or {}).items()
+                if isinstance(k, str) and isinstance(v, (str, int, float, bool)) and k
+            }
+            id_quals = {
+                str(k): str(v)
+                for k, v in (prov.get('identity_qualifiers') or {}).items()
+                if isinstance(k, str) and isinstance(v, str) and k and v
+            }
+            label_col = prov.get('label_column') if isinstance(prov.get('label_column'), str) else None
+            en_col = prov.get('english_name_column') if isinstance(prov.get('english_name_column'), str) else None
+            desc_col = prov.get('description_column') if isinstance(prov.get('description_column'), str) else None
+            alias_cols = [str(c) for c in (prov.get('alias_columns') or []) if isinstance(c, str) and c]
+            display_cols = {
+                str(k): str(v)
+                for k, v in (prov.get('display_columns') or {}).items()
+                if isinstance(k, str) and isinstance(v, str) and k and v
+            }
+
+            if label_col:
+                _ensure_property(props, 'label', is_label=True)
+            if en_col:
+                _ensure_property(props, 'english_name')
+            if desc_col:
+                _ensure_property(props, 'description')
+            if alias_cols:
+                _ensure_property(props, 'aliases', is_alias=True)
+            for pname in (*prop_cols.keys(), *const_props.keys()):
+                qrole = id_quals.get(pname)
+                _ensure_property(props, pname, is_identity_qualifier=bool(qrole), qualifier_role=qrole)
+
+            try:
+                om = OntologyMapping(
+                    target_kind='entity',
+                    target_id=ntype,
+                    source_id=sid,
+                    schema=sch,
+                    table=tbl,
+                    mapping_kind='row',
+                    predicate=prov.get('predicate') if isinstance(prov.get('predicate'), dict) else None,
+                    key_columns=key_cols,
+                    label_column=label_col,
+                    english_name_column=en_col,
+                    description_column=desc_col,
+                    alias_columns=alias_cols,
+                    display_columns=display_cols,
+                    properties_map=prop_cols,
+                    constant_properties=const_props,
+                    identity_qualifiers=id_quals,
+                    hierarchy_position_roles={
+                        str(k): v
+                        for k, v in (prov.get('hierarchy_position_roles') or {}).items()
+                        if v in {'node', 'source', 'target', 'parent', 'child'}
+                    },
+                    context_columns=[str(c) for c in (prov.get('context_columns') or []) if isinstance(c, str) and c],
+                    business_context=_safe_business_context(prov.get('business_context_mapping')),
+                )
+            except Exception:
+                continue
+            mkey = canonical(om.model_dump(mode='json', by_alias=True, exclude={'mapping_id'}))
+            if mkey not in seen_mapping_keys:
+                seen_mapping_keys.add(mkey)
+                mappings.append(om)
+
+    for edge in graph.get('edges') or []:
+        if not isinstance(edge, dict):
+            continue
+        rtype = str(edge.get('type') or '').strip()
+        if rtype not in relations_by_name:
+            continue
+        for sup in edge.get('supports') or []:
+            if not isinstance(sup, dict):
+                continue
+            prov = sup.get('provenance')
+            if not isinstance(prov, dict):
+                continue
+            src = prov.get('source') if isinstance(prov.get('source'), dict) else {}
+            sid = str(src.get('source_id') or '').strip()
+            sch = str(src.get('schema') or 'public').strip() or 'public'
+            tbl = str(src.get('table') or '').strip()
+            if not (sid and tbl):
+                continue
+            src_keys = [str(c) for c in (prov.get('source_key_columns') or []) if isinstance(c, str) and c]
+            tgt_keys = [str(c) for c in (prov.get('target_key_columns') or []) if isinstance(c, str) and c]
+            meta_ep = prov.get('metadata_endpoint') if isinstance(prov.get('metadata_endpoint'), dict) else None
+            src_meta = None
+            tgt_meta = None
+            meta_basis = None
+            if meta_ep:
+                col_ep = _safe_column_endpoint(meta_ep.get('column'))
+                if meta_ep.get('endpoint') == 'source':
+                    src_meta = col_ep
+                elif meta_ep.get('endpoint') == 'target':
+                    tgt_meta = col_ep
+                if meta_ep.get('basis') in {'schema_applies_to_rows', 'observed_non_null'}:
+                    meta_basis = meta_ep['basis']
+            if not (src_keys or src_meta) or not (tgt_keys or tgt_meta):
+                continue
+
+            prop_cols = {
+                str(k): str(v)
+                for k, v in (prov.get('property_columns') or {}).items()
+                if isinstance(k, str) and isinstance(v, str) and k and v
+            }
+            const_props = {
+                str(k): v
+                for k, v in (prov.get('constant_properties') or {}).items()
+                if isinstance(k, str) and isinstance(v, (str, int, float, bool)) and k
+            }
+            try:
+                om = OntologyMapping(
+                    target_kind='relation',
+                    target_id=rtype,
+                    source_id=sid,
+                    schema=sch,
+                    table=tbl,
+                    mapping_kind='row',
+                    predicate=prov.get('predicate') if isinstance(prov.get('predicate'), dict) else None,
+                    properties_map=prop_cols,
+                    constant_properties=const_props,
+                    hierarchy_position_roles={
+                        str(k): v
+                        for k, v in (prov.get('hierarchy_position_roles') or {}).items()
+                        if v in {'node', 'source', 'target', 'parent', 'child'}
+                    },
+                    context_columns=[str(c) for c in (prov.get('context_columns') or []) if isinstance(c, str) and c],
+                    business_context=_safe_business_context(prov.get('business_context_mapping')),
+                    source_key_columns=src_keys,
+                    target_key_columns=tgt_keys,
+                    source_metadata=src_meta,
+                    target_metadata=tgt_meta,
+                    metadata_basis=meta_basis,
+                    source_lookup=_safe_lookup(prov.get('source_lookup')),
+                    target_lookup=_safe_lookup(prov.get('target_lookup')),
+                )
+            except Exception:
+                continue
+            mkey = canonical(om.model_dump(mode='json', by_alias=True, exclude={'mapping_id'}))
+            if mkey not in seen_mapping_keys:
+                seen_mapping_keys.add(mkey)
+                mappings.append(om)
+
+    return props_by_concept, mappings
 
 
 def ontology_from_published_graph(
@@ -316,7 +787,7 @@ def ontology_from_published_graph(
     name: str = 'ProjectOntology',
     purpose: str = '',
 ) -> OntologySpec:
-    """Build an OntologySpec from drafts when available, supplemented by published graph definitions."""
+    """Build an OntologySpec from drafts when available, supplemented by published graph definitions & provenance."""
     if drafts:
         spec = ontology_from_drafts(drafts, name=name, purpose=purpose)
     else:
@@ -333,8 +804,11 @@ def ontology_from_published_graph(
         if not etype or etype in existing_concepts:
             continue
         knames = list(edef.get('key_names') or [])
+        orig = edef.get('original_type') or strip_definition_variant(etype)
         c = OntologyConcept(
             name=etype,
+            display_name=str(edef.get('display_name') or ''),
+            original_type=str(orig) if orig and orig != etype else None,
             kind='entity',
             description=str(edef.get('description') or ''),
             key_names=knames,
@@ -356,11 +830,19 @@ def ontology_from_published_graph(
             continue
         for ep in (src, dst):
             if ep not in existing_concepts:
-                c = OntologyConcept(name=ep, kind='entity')
+                orig_ep = strip_definition_variant(ep)
+                c = OntologyConcept(
+                    name=ep,
+                    original_type=orig_ep if orig_ep != ep else None,
+                    kind='entity',
+                )
                 existing_concepts[ep] = c
                 new_concepts.append(c)
+        orig_r = rdef.get('original_type') or strip_definition_variant(rtype)
         r = OntologyRelation(
             name=rtype,
+            display_name=str(rdef.get('display_name') or ''),
+            original_type=str(orig_r) if orig_r and orig_r != rtype else None,
             source_concept=src,
             target_concept=dst,
             description=str(rdef.get('description') or ''),
@@ -373,7 +855,157 @@ def ontology_from_published_graph(
         existing_relations[rtype] = r
         new_relations.append(r)
 
-    return spec.model_copy(update={'concepts': new_concepts, 'relations': new_relations})
+    # Reconstruct physical mappings & logical properties from node/edge support provenance
+    # whenever drafts did not supply them (e.g. merged parallel workflow Parquet snapshots).
+    props_by_concept, combined_mappings = _extract_mappings_and_props_from_graph(
+        graph,
+        existing_concepts,
+        existing_relations,
+        list(spec.mappings),
+    )
+    enriched_concepts = [
+        c.model_copy(update={'properties': list(props_by_concept.get(c.name, {}).values()) or list(c.properties)})
+        for c in new_concepts
+    ]
+
+    assembled = spec.model_copy(
+        update={
+            'concepts': enriched_concepts,
+            'relations': new_relations,
+            'mappings': combined_mappings,
+        }
+    )
+    return enrich_ontology_display_names(
+        assembled,
+        display_schema=graph.get('display_schema') if isinstance(graph.get('display_schema'), dict) else None,
+    )
+
+
+def consolidate_ontology_variants(spec: OntologySpec) -> tuple[OntologySpec, dict[str, Any]]:
+    """Collapse `__def_<hash>` variant concepts and relations into canonical families.
+
+    Returns the deduplicated OntologySpec (ready for YAML review & zero-LLM
+    re-materialization) plus a compact summary of merged families.
+    """
+    concept_remap: dict[str, str] = {}
+    merged_concepts: OrderedDict[str, OntologyConcept] = OrderedDict()
+    collapsed_concept_families: dict[str, list[str]] = {}
+
+    for c in spec.concepts:
+        family = c.original_type or strip_definition_variant(c.name)
+        concept_remap[c.name] = family
+        if family != c.name:
+            collapsed_concept_families.setdefault(family, []).append(c.name)
+        prev = merged_concepts.get(family)
+        if prev is None:
+            merged_concepts[family] = c.model_copy(
+                update={'name': family, 'concept_id': '', 'original_type': None}
+            )
+        else:
+            props_map = OrderedDict((p.name, p) for p in prev.properties)
+            for p in c.properties:
+                props_map.setdefault(p.name, p)
+            merged_concepts[family] = prev.model_copy(
+                update={
+                    'display_name': prev.display_name or c.display_name,
+                    'description': prev.description or c.description,
+                    'key_names': prev.key_names or c.key_names,
+                    'surface_names': _merge_unique(list(prev.surface_names), list(c.surface_names)),
+                    'extends': _merge_unique(list(prev.extends), list(c.extends)),
+                    'identity_evidence_refs': _merge_unique(
+                        list(prev.identity_evidence_refs), list(c.identity_evidence_refs)
+                    ),
+                    'properties': list(props_map.values()),
+                }
+            )
+
+    relation_remap: dict[str, str] = {}
+    merged_relations: OrderedDict[str, OntologyRelation] = OrderedDict()
+    collapsed_relation_families: dict[str, list[str]] = {}
+    for r in spec.relations:
+        base_name = r.original_type or strip_definition_variant(r.name)
+        src = concept_remap.get(r.source_concept, r.source_concept)
+        dst = concept_remap.get(r.target_concept, r.target_concept)
+        # Disambiguate only if the same relation family connects different concept pairs.
+        candidate_name = base_name
+        existing = merged_relations.get(candidate_name)
+        if existing is not None and (existing.source_concept != src or existing.target_concept != dst):
+            candidate_name = f'{base_name}__{src}_to_{dst}'
+        relation_remap[r.name] = candidate_name
+        if candidate_name != r.name:
+            collapsed_relation_families.setdefault(candidate_name, []).append(r.name)
+        prev = merged_relations.get(candidate_name)
+        if prev is None:
+            merged_relations[candidate_name] = r.model_copy(
+                update={
+                    'name': candidate_name,
+                    'relation_id': '',
+                    'original_type': None,
+                    'source_concept': src,
+                    'target_concept': dst,
+                }
+            )
+        else:
+            merged_relations[candidate_name] = prev.model_copy(
+                update={
+                    'display_name': prev.display_name or r.display_name,
+                    'description': prev.description or r.description,
+                    'relation_role': prev.relation_role if prev.relation_role != 'auto' else r.relation_role,
+                    'hierarchy_orientation': prev.hierarchy_orientation or r.hierarchy_orientation,
+                    'allow_self_links': prev.allow_self_links or r.allow_self_links,
+                    'acyclic': prev.acyclic and r.acyclic,
+                }
+            )
+
+    dedup_mappings: list[OntologyMapping] = []
+    seen_keys: set[str] = set()
+    for m in spec.mappings:
+        new_target = (
+            concept_remap.get(m.target_id, m.target_id)
+            if m.target_kind in {'entity', 'metadata_column'}
+            else relation_remap.get(m.target_id, m.target_id)
+        )
+        updated = m.model_copy(update={'target_id': new_target, 'mapping_id': ''})
+        updated = OntologyMapping.model_validate(updated.model_dump(mode='json', by_alias=True))
+        mkey = canonical(updated.model_dump(mode='json', by_alias=True, exclude={'mapping_id'}))
+        if mkey not in seen_keys:
+            seen_keys.add(mkey)
+            dedup_mappings.append(updated)
+
+    dedup_rules = [
+        rule.model_copy(
+            update={
+                'target_id': (
+                    concept_remap.get(rule.target_id, relation_remap.get(rule.target_id, rule.target_id))
+                    if rule.target_id
+                    else None
+                )
+            }
+        )
+        for rule in spec.rules
+    ]
+
+    consolidated = enrich_ontology_display_names(
+        spec.model_copy(
+            update={
+                'concepts': list(merged_concepts.values()),
+                'relations': list(merged_relations.values()),
+                'mappings': dedup_mappings,
+                'rules': dedup_rules,
+            }
+        )
+    )
+    summary = {
+        'concepts_before': len(spec.concepts),
+        'concepts_after': len(consolidated.concepts),
+        'relations_before': len(spec.relations),
+        'relations_after': len(consolidated.relations),
+        'mappings_before': len(spec.mappings),
+        'mappings_after': len(consolidated.mappings),
+        'collapsed_concept_families': len(collapsed_concept_families),
+        'collapsed_relation_families': len(collapsed_relation_families),
+    }
+    return consolidated, summary
 
 
 def ontology_to_draft(
@@ -449,6 +1081,7 @@ def ontology_to_draft(
         entities.append(
             EntityDefinition(
                 type=concept.name,
+                display_name=concept.display_name,
                 description=concept.description,
                 key_names=key_names,
                 identity_scope='unknown' if is_meta else concept.identity_scope,
@@ -496,6 +1129,7 @@ def ontology_to_draft(
         relations.append(
             RelationDefinition(
                 type=rel.name,
+                display_name=rel.display_name,
                 description=rel.description,
                 source_type=rel.source_concept,
                 target_type=rel.target_concept,

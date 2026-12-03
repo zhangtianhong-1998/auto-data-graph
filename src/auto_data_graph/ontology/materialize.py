@@ -28,6 +28,7 @@ from auto_data_graph.errors import AutoDataGraphError
 from auto_data_graph.runtime.config import RunConfig, open_sources
 
 from .compiler import (
+    build_display_schema,
     identity_contract_diff,
     ontology_from_drafts,
     ontology_from_published_graph,
@@ -35,6 +36,83 @@ from .compiler import (
 )
 from .models import OntologySpec, OntologyVersionRecord
 from .store import OntologyStore, ontology_db_path
+
+
+def published_graph_type_counts(output_dir: str | Path) -> dict[str, Any]:
+    """Fast read of materialized instance counts per concept and relation type.
+
+    Uses columnar Arrow reads on `parquet_v1` snapshots (reading only the `type`
+    column, never deserializing full node/edge payloads) so 20k+ node snapshots
+    compute in milliseconds.
+    """
+    out = io_path(Path(output_dir))
+    root_construction = out / 'construction'
+    manifest_path = root_construction / 'manifest.yaml'
+    empty: dict[str, Any] = {
+        'graph_version': None,
+        'total_nodes': 0,
+        'total_edges': 0,
+        'entity_counts': {},
+        'concept_counts': {},
+        'relation_counts': {},
+        'definition_conflicts_count': 0,
+    }
+    if not manifest_path.is_file():
+        return empty
+    try:
+        manifest = read_internal_yaml(manifest_path)
+    except Exception:
+        return empty
+    head = manifest.get('current_graph') if isinstance(manifest, dict) else None
+    if not isinstance(head, dict) or not head.get('path'):
+        return empty
+
+    empty['graph_version'] = str(head['version_id']) if head.get('version_id') else None
+    snapshot_path = io_path(root_construction / str(head['path']))
+    if head.get('storage_layout') == 'parquet_v1' or snapshot_path.is_dir():
+        try:
+            from collections import Counter
+            import pyarrow.parquet as pq
+            from auto_data_graph.construction.graph_storage import read_graph_record_header
+
+            header = read_graph_record_header(snapshot_path)
+            gmeta = header.get('graph_metadata') or {}
+            empty['definition_conflicts_count'] = len(gmeta.get('definition_conflicts') or [])
+            nodes_pq = snapshot_path / 'nodes.parquet'
+            edges_pq = snapshot_path / 'edges.parquet'
+            if nodes_pq.is_file():
+                tbl = pq.read_table(nodes_pq, columns=['type'])
+                vals = tbl.column('type').to_pylist()
+                counts = dict(Counter(v for v in vals if v))
+                empty['entity_counts'] = counts
+                empty['concept_counts'] = counts
+                empty['total_nodes'] = len(vals)
+            if edges_pq.is_file():
+                tbl = pq.read_table(edges_pq, columns=['type'])
+                vals = tbl.column('type').to_pylist()
+                empty['relation_counts'] = dict(Counter(v for v in vals if v))
+                empty['total_edges'] = len(vals)
+            return empty
+        except Exception:
+            pass
+
+    try:
+        from collections import Counter
+
+        ws = GraphWorkspace(root_construction, str(head.get('context_fingerprint') or 'capture'))
+        graph = ws.read_published_graph()
+        nodes = graph.get('nodes') or []
+        edges = graph.get('edges') or []
+        empty['total_nodes'] = len(nodes)
+        empty['total_edges'] = len(edges)
+        counts = dict(Counter(n.get('type') for n in nodes if isinstance(n, dict) and n.get('type')))
+        empty['entity_counts'] = counts
+        empty['concept_counts'] = counts
+        empty['relation_counts'] = dict(Counter(e.get('type') for e in edges if isinstance(e, dict) and e.get('type')))
+        empty['definition_conflicts_count'] = len(graph.get('definition_conflicts') or [])
+    except Exception:
+        pass
+    return empty
 
 
 def _collect_workspace_drafts(output_dir: Path) -> list[GraphDraft]:
@@ -162,10 +240,22 @@ def ensure_project_ontology(
     project_id: str,
     config: RunConfig,
 ) -> OntologyVersionRecord | None:
-    """Return active ontology version, or lazily capture from existing published graph/drafts."""
+    """Return active ontology version, lazily capturing or upgrading legacy empty-mapping versions."""
     store = OntologyStore(ontology_db_path(config.output_dir))
     active = store.get_active(project_id)
     if active is not None:
+        needs_mapping_backfill = (
+            active.origin == 'discovered'
+            and active.spec.concepts
+            and (
+                not active.spec.mappings
+                or any(not c.display_name for c in active.spec.concepts)
+            )
+        )
+        if needs_mapping_backfill:
+            upgraded = capture_ontology_from_workspace(project_id, config.output_dir, config)
+            if upgraded is not None:
+                return upgraded
         return active
     latest = store.get_latest(project_id)
     if latest is not None:
@@ -277,6 +367,7 @@ def materialize_ontology_version(
     graph['access_fingerprint'] = fp
     graph['ontology_version'] = record.version_id
     graph['ontology_digest'] = record.ontology_digest
+    graph['display_schema'] = build_display_schema(record.spec)
 
     construction_dir = out / 'construction'
     construction_dir.mkdir(parents=True, exist_ok=True)

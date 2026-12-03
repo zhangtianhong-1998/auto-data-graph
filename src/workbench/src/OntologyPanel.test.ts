@@ -31,28 +31,31 @@ function makeOntologyRecord(overrides: Partial<OntologyVersionRecord> = {}): Ont
         {
           concept_id: 'Metric',
           name: 'Metric',
+          display_name: '经营指标',
           kind: 'entity',
           description: '经营指标概念',
           key_names: ['item_code'],
           surface_names: ['KPI 指标'],
           properties: [
-            { name: 'item_name', datatype: 'String', is_label: true },
-            { name: 'unit', datatype: 'String' },
+            { name: 'item_name', display_name: '指标名称', datatype: 'String', is_label: true },
+            { name: 'unit', display_name: '计量单位', datatype: 'String' },
           ],
         },
         {
           concept_id: 'Department',
           name: 'Department',
+          display_name: '归属部门',
           kind: 'entity',
           description: '归属部门',
           key_names: ['dept_code'],
-          properties: [{ name: 'dept_name', datatype: 'String', is_label: true }],
+          properties: [{ name: 'dept_name', display_name: '部门名称', datatype: 'String', is_label: true }],
         },
       ],
       relations: [
         {
           relation_id: 'owned_by',
           name: 'owned_by',
+          display_name: '归属部门',
           source_concept: 'Metric',
           target_concept: 'Department',
           relation_role: 'reference',
@@ -196,12 +199,26 @@ describe('OntologyPanel', () => {
 
     const { onMaterialized, onRevision } = mountPanel()
     await vi.waitFor(() => expect(root.textContent).toContain('FinanceOntology'))
+    // Default mode is interactive Ontology Topology Graph with Chinese display names
+    expect(root.querySelector('[data-testid="ontology-topology-graph"]')).not.toBeNull()
+    expect(root.textContent).toContain('经营指标')
     expect(root.textContent).toContain('Metric')
+    expect(root.textContent).toContain('归属部门')
+
+    // Switch to Structured Catalog mode to inspect tables, physical mappings & rules
+    button('结构清单（2 / 1）').click()
+    await nextTick()
     expect(root.textContent).toContain('owned_by')
     expect(root.textContent).toContain('csv_a:public.ops_wide')
     expect(root.textContent).toContain('metric_non_negative')
 
-    // Save edited spec with auto_materialize enabled
+    // Switch to YAML editor mode and save spec_yaml with auto_materialize enabled
+    button('YAML 编辑').click()
+    await nextTick()
+    const editor = root.querySelector<HTMLTextAreaElement>('#ontology-spec-editor')!
+    expect(editor.value).toContain('name: FinanceOntology')
+    expect(editor.value).toContain('display_name: 经营指标')
+
     button('保存新版本').click()
     await vi.waitFor(() => expect(root.textContent).toContain('零 LLM 重物化发布成功'))
     expect(root.textContent).toContain('LLM 调用 0 次')
@@ -213,7 +230,9 @@ describe('OntologyPanel', () => {
     expect(putReq).toBeDefined()
     expect(putReq?.headers.get('If-Match')).toBe('"rev-1"')
     expect(putReq?.headers.get('X-Workbench-Session')).toBe('sess-ont')
-    expect(JSON.parse(putReq!.body!).auto_materialize).toBe(true)
+    const putBody = JSON.parse(putReq!.body!)
+    expect(putBody.auto_materialize).toBe(true)
+    expect(putBody.spec_yaml).toContain('name: FinanceOntology')
   })
 
   it('校验失败时展示 Fail-Closed 保护提示与诊断明细，不触发发布刷新', async () => {
@@ -257,12 +276,79 @@ describe('OntologyPanel', () => {
 
     const { onMaterialized } = mountPanel()
     await vi.waitFor(() => expect(root.textContent).toContain('FinanceOntology'))
+    button('YAML 编辑').click()
+    await nextTick()
     button('保存新版本').click()
 
     await vi.waitFor(() => expect(root.textContent).toContain('重物化校验未通过（Fail-Closed 已保护原图）'))
     expect(root.textContent).toContain('unauthorized_column')
     expect(root.textContent).toContain('ont_v1')
     expect(onMaterialized).not.toHaveBeenCalled()
+  })
+
+  it('检测到同名变体分裂时展示提示并支持一键合并清理草稿', async () => {
+    const withVariants = makeOntologyRecord({
+      spec: {
+        name: 'VariantOntology',
+        concepts: [
+          { name: 'report_item', display_name: '报表项', key_names: ['code'], properties: [] },
+          { name: 'report_item__def_12345678', original_type: 'report_item', display_name: '报表项', key_names: ['code'], properties: [] },
+        ],
+        relations: [],
+        mappings: [],
+        rules: [],
+      },
+    })
+    const cleaned = makeOntologyRecord({
+      version_id: 'ont_v2',
+      status: 'draft',
+      origin: 'manual_edit',
+      spec: {
+        name: 'VariantOntology',
+        concepts: [{ name: 'report_item', display_name: '报表项', key_names: ['code'], properties: [] }],
+        relations: [],
+        mappings: [],
+        rules: [],
+      },
+    })
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit = {}) => {
+      const method = options.method || 'GET'
+      requests.push({ url, method, body: typeof options.body === 'string' ? options.body : undefined, headers: new Headers(options.headers) })
+      if (url === '/api/projects/demo/session') return response({ session_id: 'sess-ont' })
+      if (url === '/api/projects/demo/ontology' && method === 'GET') {
+        return response({
+          ontology: withVariants,
+          spec_yaml: 'name: VariantOntology\nconcepts: []\n',
+          variant_summary: { variant_concepts: 1, canonical_concept_families: 1, variant_relations: 0, canonical_relation_families: 0 },
+          derived_stats: { total_nodes: 42, total_edges: 18, entity_counts: { report_item: 42 }, relation_counts: {}, definition_conflicts_count: 1 },
+          versions: versionsFixture,
+        })
+      }
+      if (url === '/api/projects/demo/ontology/consolidate-variants' && method === 'POST') {
+        return response({
+          ontology: cleaned,
+          spec_yaml: 'name: VariantOntology\nconcepts:\n  - name: report_item\n    display_name: 报表项\n',
+          variant_summary: { variant_concepts: 0, canonical_concept_families: 1, variant_relations: 0, canonical_relation_families: 0 },
+          consolidation: {
+            concepts_before: 2, concepts_after: 1,
+            relations_before: 0, relations_after: 0,
+            mappings_before: 0, mappings_after: 0,
+            collapsed_concept_families: 1, collapsed_relation_families: 0,
+          },
+          versions: versionsFixture,
+        })
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    }))
+
+    mountPanel()
+    await vi.waitFor(() => expect(root.textContent).toContain('检测到同名定义变体分裂'))
+    expect(root.textContent).toContain('42 节点 / 18 边')
+    button('合并同名变体（生成清理草稿）').click()
+    await vi.waitFor(() => expect(root.textContent).toContain('概念 2 → 1'))
+    const postReq = requests.find(r => r.url === '/api/projects/demo/ontology/consolidate-variants' && r.method === 'POST')
+    expect(postReq).toBeDefined()
   })
 
   it('支持切换历史版本回滚激活、导出 Apache Ossie / OWL 2 以及导入 OWL', async () => {

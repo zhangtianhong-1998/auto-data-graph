@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS ontology_concept (
     ordinal INTEGER NOT NULL,
     concept_id TEXT NOT NULL,
     name TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    original_type TEXT,
     kind TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     iri TEXT,
@@ -92,6 +94,7 @@ CREATE TABLE IF NOT EXISTS ontology_property (
     concept_name TEXT NOT NULL,
     ordinal INTEGER NOT NULL,
     name TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
     datatype TEXT NOT NULL DEFAULT 'String',
     description TEXT NOT NULL DEFAULT '',
     iri TEXT,
@@ -110,6 +113,8 @@ CREATE TABLE IF NOT EXISTS ontology_relation (
     ordinal INTEGER NOT NULL,
     relation_id TEXT NOT NULL,
     name TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    original_type TEXT,
     source_concept TEXT NOT NULL,
     target_concept TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
@@ -184,10 +189,33 @@ class OntologyStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_DDL)
+            self._migrate_columns(conn)
             conn.execute(
                 "INSERT OR REPLACE INTO ontology_schema_meta(key, value) VALUES ('schema_version', ?)",
                 (str(ONTOLOGY_SCHEMA_VERSION),),
             )
+
+    @staticmethod
+    def _migrate_columns(conn: sqlite3.Connection) -> None:
+        """Idempotently add newer display/variant columns to existing SQLite databases."""
+        additions = {
+            'ontology_concept': (
+                ("display_name", "TEXT NOT NULL DEFAULT ''"),
+                ("original_type", "TEXT"),
+            ),
+            'ontology_property': (
+                ("display_name", "TEXT NOT NULL DEFAULT ''"),
+            ),
+            'ontology_relation': (
+                ("display_name", "TEXT NOT NULL DEFAULT ''"),
+                ("original_type", "TEXT"),
+            ),
+        }
+        for table, cols in additions.items():
+            existing = {r['name'] for r in conn.execute(f'PRAGMA table_info({table})').fetchall()}
+            for col_name, col_def in cols:
+                if col_name not in existing:
+                    conn.execute(f'ALTER TABLE {table} ADD COLUMN {col_name} {col_def}')
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -279,18 +307,21 @@ class OntologyStore:
                 conn.execute(
                     """
                     INSERT INTO ontology_concept (
-                        version_id, ordinal, concept_id, name, kind, description, iri,
+                        version_id, ordinal, concept_id, name, display_name, original_type,
+                        kind, description, iri,
                         extends_json, key_names_json, identity_scope, identity_domain,
                         identity_context_keys_json, identity_evidence_refs_json,
                         identity_explanations_json, surface_names_json,
                         disjoint_with_json, display_mode, materialization_mode
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         version_id,
                         idx,
                         concept.concept_id,
                         concept.name,
+                        concept.display_name,
+                        concept.original_type,
                         concept.kind,
                         concept.description,
                         concept.iri,
@@ -311,15 +342,16 @@ class OntologyStore:
                     conn.execute(
                         """
                         INSERT INTO ontology_property (
-                            version_id, concept_name, ordinal, name, datatype, description,
+                            version_id, concept_name, ordinal, name, display_name, datatype, description,
                             iri, is_label, is_alias, is_identity_qualifier, qualifier_role, nullable
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             version_id,
                             concept.name,
                             p_idx,
                             prop.name,
+                            prop.display_name,
                             prop.datatype,
                             prop.description,
                             prop.iri,
@@ -335,17 +367,20 @@ class OntologyStore:
                 conn.execute(
                     """
                     INSERT INTO ontology_relation (
-                        version_id, ordinal, relation_id, name, source_concept, target_concept,
+                        version_id, ordinal, relation_id, name, display_name, original_type,
+                        source_concept, target_concept,
                         description, iri, relation_role, hierarchy_orientation, multiplicity,
                         verbalizes_json, allow_self_links, acyclic, is_transitive,
                         is_symmetric, inverse_of
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         version_id,
                         idx,
                         rel.relation_id,
                         rel.name,
+                        rel.display_name,
+                        rel.original_type,
                         rel.source_concept,
                         rel.target_concept,
                         rel.description,
@@ -431,9 +466,11 @@ class OntologyStore:
         ).fetchall()
         props_by_concept: dict[str, list[OntologyProperty]] = defaultdict(list)
         for pr in prop_rows:
+            pr_keys = pr.keys()
             props_by_concept[pr['concept_name']].append(
                 OntologyProperty(
                     name=pr['name'],
+                    display_name=pr['display_name'] if 'display_name' in pr_keys else '',
                     datatype=pr['datatype'],
                     description=pr['description'],
                     iri=pr['iri'],
@@ -453,6 +490,8 @@ class OntologyStore:
             OntologyConcept(
                 concept_id=cr['concept_id'],
                 name=cr['name'],
+                display_name=cr['display_name'] if 'display_name' in cr.keys() else '',
+                original_type=cr['original_type'] if 'original_type' in cr.keys() else None,
                 kind=cr['kind'],
                 description=cr['description'],
                 iri=cr['iri'],
@@ -480,6 +519,8 @@ class OntologyStore:
             OntologyRelation(
                 relation_id=rr['relation_id'],
                 name=rr['name'],
+                display_name=rr['display_name'] if 'display_name' in rr.keys() else '',
+                original_type=rr['original_type'] if 'original_type' in rr.keys() else None,
                 source_concept=rr['source_concept'],
                 target_concept=rr['target_concept'],
                 description=rr['description'],

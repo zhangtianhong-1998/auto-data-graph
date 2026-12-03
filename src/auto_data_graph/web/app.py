@@ -1035,7 +1035,55 @@ def create_app(workspace_root: str|Path|None=None, *, frontend_dir: str|Path|Non
     @app.get('/api/projects/{pid}/runs/{rid}')
     def run_status(pid:str,rid:str,view:Literal['full','summary','workbench']='full'):
         workspace.get(pid)
-        return manager.get(pid,rid,view=view)
+        payload = manager.get(pid,rid,view=view)
+        if view == 'workbench' and isinstance(payload, dict) and payload.get('status') not in {'queued', 'running'}:
+            try:
+                from auto_data_graph.ontology import OntologyStore, ontology_db_path, published_graph_type_counts, strip_definition_variant
+                from auto_data_graph.ontology.materialize import ensure_project_ontology
+                config = workspace.result_config(pid)
+                run_output_dir = None
+                gen_dir = Path(config.output_dir)
+                if gen_dir.name == rid:
+                    run_output_dir = gen_dir
+                    ont = ensure_project_ontology(pid, config)
+                else:
+                    candidate = gen_dir.parent / rid if gen_dir.parent.name == 'generations' else None
+                    if candidate is not None and ontology_db_path(candidate).is_file():
+                        run_output_dir = candidate
+                        ont = OntologyStore(ontology_db_path(candidate)).get_active(pid)
+                    else:
+                        run_output_dir = gen_dir
+                        ont = ensure_project_ontology(pid, config)
+                if ont is not None and run_output_dir is not None:
+                    derived = published_graph_type_counts(run_output_dir)
+                    c_families = {c.original_type or strip_definition_variant(c.name) for c in ont.spec.concepts}
+                    r_families = {r.original_type or strip_definition_variant(r.name) for r in ont.spec.relations}
+                    v_concepts = sum(1 for c in ont.spec.concepts if bool(c.original_type) or strip_definition_variant(c.name) != c.name)
+                    v_relations = sum(1 for r in ont.spec.relations if bool(r.original_type) or strip_definition_variant(r.name) != r.name)
+                    payload = {
+                        **payload,
+                        'ontology_summary': {
+                            'version_id': ont.version_id,
+                            'status': ont.status,
+                            'origin': ont.origin,
+                            'concept_count': len(ont.spec.concepts),
+                            'relation_count': len(ont.spec.relations),
+                            'mapping_count': len(ont.spec.mappings),
+                            'rule_count': len(ont.spec.rules),
+                            'variant_concepts': v_concepts,
+                            'canonical_concept_families': len(c_families),
+                            'variant_relations': v_relations,
+                            'canonical_relation_families': len(r_families),
+                            'materialized_graph_version': ont.materialized_graph_version,
+                            'derived_nodes': derived['total_nodes'],
+                            'derived_edges': derived['total_edges'],
+                            'concept_labels': {c.name: c.display_name or c.name for c in ont.spec.concepts},
+                            'relation_labels': {r.name: r.display_name or r.name for r in ont.spec.relations},
+                        },
+                    }
+            except Exception:
+                pass
+        return payload
 
     @app.delete('/api/projects/{pid}/runs/{rid}')
     def delete_run_record(pid: str, rid: str, if_match: str | None = Header(default=None)):

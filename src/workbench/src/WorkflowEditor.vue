@@ -887,6 +887,86 @@ const topologySummary = computed(() => {
     : `未放置合并节点的输出路径包含 ${units} 个抽取节点，各分支独立输出。`
   return summary + (skipped.length ? ` 未连接到输出的节点将跳过：${skipped.join('、')}。` : '')
 })
+
+// Detect overlapping tables assigned to 2+ active extract units (primary cause of duplicate concepts & nodes).
+const overlappingTables = computed(() => {
+  const wf = current.value
+  if (!wf.enabled || wf.units.length < 2) return [] as Array<{ key: string; units: string[] }>
+  const active = outputRoute.value.active
+  const tableOwners = new Map<string, string[]>()
+  for (const unit of wf.units) {
+    if (!active.has(unit.unit_id)) continue
+    const assignedSources = unit.source_ids.length
+      ? props.sources.filter(s => unit.source_ids.includes(s.id))
+      : props.sources
+    const unitLabel = unit.label || unit.unit_id
+    const seenInUnit = new Set<string>()
+    for (const src of assignedSources) {
+      const override = unit.source_table_overrides?.[src.id]
+      const tbls = override && override.length ? override : tablesForSource(src)
+      const tokens = tbls.length ? tbls.map(t => `${src.id}:${t}`) : [`${src.id}:(全库)`]
+      for (const token of tokens) {
+        if (seenInUnit.has(token)) continue
+        seenInUnit.add(token)
+        const list = tableOwners.get(token) || []
+        list.push(unitLabel)
+        tableOwners.set(token, list)
+      }
+    }
+  }
+  return [...tableOwners.entries()]
+    .filter(([, owners]) => owners.length > 1)
+    .map(([key, units]) => ({ key, units }))
+})
+
+function deduplicateUnitTables() {
+  const next = normalizeWorkflow(current.value)
+  const active = outputRoute.value.active
+  const activeUnits = next.units.filter(u => active.has(u.unit_id))
+  if (activeUnits.length < 2) return
+
+  // Collect all unique (source_id, table) pairs across project sources
+  const items: Array<{ sourceId: string; table: string | null }> = []
+  const seen = new Set<string>()
+  for (const src of props.sources) {
+    const tbls = tablesForSource(src)
+    if (!tbls.length) {
+      const k = `${src.id}::*`
+      if (!seen.has(k)) {
+        seen.add(k)
+        items.push({ sourceId: src.id, table: null })
+      }
+    } else {
+      for (const tbl of tbls) {
+        const k = `${src.id}::${tbl}`
+        if (!seen.has(k)) {
+          seen.add(k)
+          items.push({ sourceId: src.id, table: tbl })
+        }
+      }
+    }
+  }
+  if (!items.length) return
+
+  // Distribute tables round-robin across active extract units so every physical table has a single owner
+  for (const unit of activeUnits) {
+    unit.source_ids = []
+    unit.source_table_overrides = {}
+  }
+  items.forEach((item, idx) => {
+    const target = activeUnits[idx % activeUnits.length]!
+    if (!target.source_ids.includes(item.sourceId)) {
+      target.source_ids.push(item.sourceId)
+    }
+    if (item.table) {
+      const list = target.source_table_overrides[item.sourceId] || []
+      list.push(item.table)
+      target.source_table_overrides[item.sourceId] = list
+    }
+  })
+  editorError.value = ''
+  commit(next)
+}
 </script>
 
 <template>
@@ -933,6 +1013,21 @@ const topologySummary = computed(() => {
     </section>
 
     <p v-if="editorError" class="note amber" role="alert">{{ editorError }}</p>
+    <div v-if="overlappingTables.length" class="wf-overlap-banner" role="alert" data-testid="workflow-overlap-warning">
+      <div>
+        <strong>检测到 {{ overlappingTables.length }} 张物理表被多个并行抽取节点重复分配</strong>
+        <p class="field-hint">
+          同一张表在多个抽取节点中被重复抽取会产生大量同名变体（<code>__def_*</code>）与多份重复实体节点。建议按表互斥拆分，让每张物理表仅归属 1 个抽取节点：
+          <span class="mono">
+            {{ overlappingTables.slice(0, 5).map(item => `${item.key}（${item.units.join(' / ')}）`).join('；') }}
+            <template v-if="overlappingTables.length > 5"> 等共 {{ overlappingTables.length }} 张表</template>
+          </span>
+        </p>
+      </div>
+      <button class="btn small" type="button" :disabled="locked" @click="deduplicateUnitTables">
+        按表互斥重分配
+      </button>
+    </div>
     <div class="wf-studio">
       <!-- 中央可拖拉拽编排画布 -->
       <section class="panel wf-canvas-panel">
@@ -1270,3 +1365,21 @@ const topologySummary = computed(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.wf-overlap-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+}
+.wf-overlap-banner strong { font-size: 13px; }
+.wf-overlap-banner .field-hint { margin: 4px 0 0; color: #78350f; }
+</style>

@@ -169,4 +169,50 @@ describe('构建报告与程序统计', () => {
     expect(root.textContent).toContain('future_safe_error')
     expect(root.textContent).not.toContain('PRIVATE DRIVER BODY')
   })
+
+  it('展示本体与派生实例两层产出，在统计表渲染中文概念名并支持一键跳转本体拓扑图', () => {
+    let jumped = false
+    root = document.createElement('div'); document.body.append(root)
+    app = createApp(ConstructionReport, {
+      report: {
+        construction: {
+          summary: { published_drafts: 1, entity_type_count: 2, relation_type_count: 1, mapping_count: 3 },
+          execution: { model_runtime: 'executed', data_validation: 'passed' },
+          statistics: {
+            complete: true, nodes: 120, edges: 85,
+            entity_types: { report_item: { nodes: 120, unique_labels: 40, unique_source_labels: 40, aliases: 5 } },
+            relation_types: { parent_of: { edges: 85, multiple_parent_nodes: 0, acyclic: true, cycle_nodes: 0, acyclic_declared: true } },
+          },
+        },
+      },
+      ontologySummary: {
+        version_id: 'ont_v1',
+        status: 'active',
+        origin: 'discovered',
+        concept_count: 75,
+        relation_count: 169,
+        mapping_count: 42,
+        rule_count: 0,
+        variant_concepts: 36,
+        canonical_concept_families: 39,
+        variant_relations: 119,
+        canonical_relation_families: 50,
+        materialized_graph_version: 'v_abc',
+        derived_nodes: 120,
+        derived_edges: 85,
+        concept_labels: { report_item: '报表项' },
+        relation_labels: { parent_of: '上级包含' },
+      },
+      onOpenOntology: () => { jumped = true },
+    })
+    app.mount(root)
+    expect(root.textContent).toContain('阶段一 · 本体模型层')
+    expect(root.textContent).toContain('阶段二 · 派生实例图谱')
+    expect(root.textContent).toContain('39 家族 · 36 变体')
+    expect(root.textContent).toContain('报表项')
+    expect(root.textContent).toContain('上级包含')
+    const btn = [...root.querySelectorAll('button')].find(b => b.textContent?.trim() === '查看本体拓扑图')!
+    btn.click()
+    expect(jumped).toBe(true)
+  })
 })

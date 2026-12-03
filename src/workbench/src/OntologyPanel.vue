@@ -1,13 +1,20 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { ApiError, ensureSession, json, projectPath, request, responseRevision } from './api'
+import OntologyGraph from './OntologyGraph.vue'
 import TechnicalDetails from './TechnicalDetails.vue'
 import type {
   DualContextResponse,
+  OntologyConceptSpec,
+  OntologyConsolidationSummary,
+  OntologyDerivedStats,
   OntologyExportResponse,
   OntologyMaterializationResult,
+  OntologyRelationSpec,
   OntologyResponse,
   OntologyRetrieveResponse,
+  OntologySpec,
+  OntologyVariantSummary,
   OntologyVersionRecord,
   OntologyVersionSummary,
   TableSchemaResponse,
@@ -24,6 +31,8 @@ const emit = defineEmits<{
   revision: [revision: string]
 }>()
 
+type OntologyViewMode = 'graph' | 'catalog' | 'yaml'
+
 const loading = ref(false)
 const mutating = ref(false)
 const panelError = ref('')
@@ -31,11 +40,19 @@ const notice = ref('')
 const record = ref<OntologyVersionRecord | null>(null)
 const versions = ref<OntologyVersionSummary[]>([])
 const selectedVersionId = ref('')
+const variantSummary = ref<OntologyVariantSummary | null>(null)
+const derivedStats = ref<OntologyDerivedStats | null>(null)
+const lastConsolidation = ref<OntologyConsolidationSummary | null>(null)
 
-// Spec editing & Fail-Closed materialization state
-const editorOpen = ref(false)
-const specDraft = ref('')
+// 3-mode workspace: visual topology graph (default), structured catalog tables, YAML editor
+const viewMode = ref<OntologyViewMode>('graph')
+const yamlTextarea = ref<HTMLTextAreaElement | null>(null)
+
+// YAML-first editing & Fail-Closed materialization state
+const specYamlDraft = ref('')
+const serverSpecYaml = ref('')
 const autoMaterialize = ref(true)
+const activateWithoutMaterialize = ref(true)
 const lastMaterialization = ref<OntologyMaterializationResult | null>(null)
 
 // Export / Import state
@@ -83,16 +100,143 @@ const originLabels: Record<string, string> = {
   rollback: '版本回滚',
 }
 
+const roleLabels: Record<string, string> = {
+  hierarchy: '层级',
+  containment: '包含',
+  dimension_slice: '切片',
+  reference: '引用',
+  association: '关联',
+  auto: '自动',
+}
+
 function statusBadge(status: string) {
   return statusLabels[status] || { text: status, tone: '' }
 }
+
+function stripVariant(name: string): string {
+  return name.replace(/__def_[0-9a-fA-F]{6,}$/, '')
+}
+
+function conceptDisplay(c: OntologyConceptSpec): string {
+  return (c.display_name || '').trim() || stripVariant(c.name)
+}
+
+function relationDisplay(r: OntologyRelationSpec): string {
+  return (r.display_name || '').trim() || stripVariant(r.name)
+}
+
+const conceptDisplayMap = computed(() => {
+  const map = new Map<string, string>()
+  for (const c of record.value?.spec.concepts || []) {
+    map.set(c.name, conceptDisplay(c))
+  }
+  return map
+})
+
+const relationDisplayMap = computed(() => {
+  const map = new Map<string, string>()
+  for (const r of record.value?.spec.relations || []) {
+    map.set(r.name, relationDisplay(r))
+  }
+  return map
+})
+
+function targetDisplayLabel(targetKind: string, targetId: string): string {
+  if (targetKind === 'relation') return relationDisplayMap.value.get(targetId) || stripVariant(targetId)
+  return conceptDisplayMap.value.get(targetId) || stripVariant(targetId)
+}
+
+const hasVariantExplosion = computed(() =>
+  Boolean(
+    variantSummary.value &&
+    (variantSummary.value.variant_concepts > 0 || variantSummary.value.variant_relations > 0),
+  ),
+)
 
 function revisionHeaders(): Record<string, string> {
   return props.configRevision ? { 'If-Match': props.configRevision } : {}
 }
 
-function syncDraftFromRecord(rec: OntologyVersionRecord | null) {
-  specDraft.value = rec ? JSON.stringify(rec.spec, null, 2) : ''
+/** Deterministic client-side YAML serializer fallback when a mock/legacy response omits spec_yaml. */
+function yamlScalar(value: unknown): string {
+  if (value === null || value === undefined) return 'null'
+  if (typeof value === 'boolean' || typeof value === 'number') return String(value)
+  const text = String(value)
+  if (text === '' || /[:#\n\r\t{}[\],&*?|>!%@`"']|^\s|\s$/.test(text)) {
+    return JSON.stringify(text)
+  }
+  return text
+}
+
+function toSimpleYaml(value: unknown, indent = 0): string {
+  const pad = ' '.repeat(indent)
+  if (Array.isArray(value)) {
+    if (!value.length) return '[]'
+    return value
+      .map(item => {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const entries = Object.entries(item as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== '')
+          if (!entries.length) return `${pad}- {}`
+          const [firstKey, firstVal] = entries[0]!
+          const firstRendered = firstVal && typeof firstVal === 'object'
+            ? `${pad}- ${firstKey}:\n${toSimpleYaml(firstVal, indent + 4)}`
+            : `${pad}- ${firstKey}: ${yamlScalar(firstVal)}`
+          const rest = entries.slice(1).map(([k, v]) =>
+            v && typeof v === 'object'
+              ? `${pad}  ${k}:\n${toSimpleYaml(v, indent + 4)}`
+              : `${pad}  ${k}: ${yamlScalar(v)}`,
+          )
+          return [firstRendered, ...rest].join('\n')
+        }
+        return `${pad}- ${yamlScalar(item)}`
+      })
+      .join('\n')
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    if (!entries.length) return '{}'
+    return entries
+      .map(([k, v]) =>
+        v && typeof v === 'object'
+          ? `${pad}${k}:\n${toSimpleYaml(v, indent + 2)}`
+          : `${pad}${k}: ${yamlScalar(v)}`,
+      )
+      .join('\n')
+  }
+  return `${pad}${yamlScalar(value)}`
+}
+
+function fallbackYamlFromSpec(spec: OntologySpec): string {
+  return toSimpleYaml(spec) + '\n'
+}
+
+function syncDraftFromResponse(rec: OntologyVersionRecord | null, specYaml?: string) {
+  if (!rec) {
+    serverSpecYaml.value = ''
+    specYamlDraft.value = ''
+    return
+  }
+  const text = (specYaml && specYaml.trim()) ? specYaml : fallbackYamlFromSpec(rec.spec)
+  serverSpecYaml.value = text
+  specYamlDraft.value = text
+}
+
+function resetYamlDraft() {
+  specYamlDraft.value = serverSpecYaml.value
+}
+
+function computeLocalVariantSummary(rec: OntologyVersionRecord | null): OntologyVariantSummary | null {
+  if (!rec) return null
+  const cFamilies = new Set(rec.spec.concepts.map(c => c.original_type || stripVariant(c.name)))
+  const rFamilies = new Set(rec.spec.relations.map(r => r.original_type || stripVariant(r.name)))
+  const variantConcepts = rec.spec.concepts.filter(c => Boolean(c.original_type) || stripVariant(c.name) !== c.name).length
+  const variantRelations = rec.spec.relations.filter(r => Boolean(r.original_type) || stripVariant(r.name) !== r.name).length
+  return {
+    variant_concepts: variantConcepts,
+    canonical_concept_families: cFamilies.size,
+    variant_relations: variantRelations,
+    canonical_relation_families: rFamilies.size,
+  }
 }
 
 function formatMappingColumns(m: Record<string, unknown>): string {
@@ -117,6 +261,19 @@ function formatDiagnostic(d: { code: string; path?: Array<string | number>; deta
   return parts.join(' · ')
 }
 
+async function jumpToYamlConcept(conceptName: string) {
+  viewMode.value = 'yaml'
+  await nextTick()
+  const el = yamlTextarea.value
+  if (!el) return
+  const needle = `name: ${conceptName}`
+  const idx = specYamlDraft.value.indexOf(needle)
+  el.focus()
+  if (idx >= 0) {
+    el.setSelectionRange(idx, idx + needle.length)
+  }
+}
+
 async function loadOntology(versionId?: string) {
   const epoch = ++loadEpoch
   loadController?.abort()
@@ -132,7 +289,9 @@ async function loadOntology(versionId?: string) {
     record.value = data.ontology
     versions.value = data.versions || []
     selectedVersionId.value = data.ontology?.version_id || ''
-    syncDraftFromRecord(data.ontology)
+    variantSummary.value = data.variant_summary ?? computeLocalVariantSummary(data.ontology)
+    derivedStats.value = data.derived_stats ?? null
+    syncDraftFromResponse(data.ontology, data.spec_yaml)
   } catch (exception) {
     if (epoch !== loadEpoch) return
     if (exception instanceof ApiError && exception.code === 'request_cancelled') return
@@ -146,6 +305,7 @@ function selectVersion(event: Event) {
   const vid = (event.target as HTMLSelectElement).value
   if (vid && vid !== record.value?.version_id) {
     lastMaterialization.value = null
+    lastConsolidation.value = null
     exportResult.value = null
     void loadOntology(vid)
   }
@@ -157,11 +317,14 @@ function applyMutationResponse(data: OntologyResponse, defaultNotice: string) {
   record.value = data.ontology
   versions.value = data.versions || []
   selectedVersionId.value = data.ontology?.version_id || ''
-  syncDraftFromRecord(data.ontology)
+  variantSummary.value = data.variant_summary ?? computeLocalVariantSummary(data.ontology)
+  if (data.derived_stats !== undefined) derivedStats.value = data.derived_stats
+  lastConsolidation.value = data.consolidation ?? null
+  syncDraftFromResponse(data.ontology, data.spec_yaml)
   if (data.materialization) {
     lastMaterialization.value = data.materialization
     if (data.materialization.passed) {
-      notice.value = `本体 ${data.materialization.version_id} 已零 LLM 重物化发布（节点 ${data.materialization.nodes} · 关系 ${data.materialization.edges}）`
+      notice.value = `本体 ${data.materialization.version_id} 已写入后端本体表并完成零 LLM 重物化（派生节点 ${data.materialization.nodes} · 关系 ${data.materialization.edges}）`
       emit('materialized', rev)
     } else {
       notice.value = ''
@@ -172,18 +335,11 @@ function applyMutationResponse(data: OntologyResponse, defaultNotice: string) {
   }
 }
 
-async function saveEditedSpec() {
+async function saveEditedYaml() {
   panelError.value = ''
   notice.value = ''
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(specDraft.value)
-  } catch {
-    panelError.value = '本体 JSON 语法无效，请检查括号与逗号后再保存。'
-    return
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    panelError.value = '本体定义顶层必须为 JSON 对象。'
+  if (!specYamlDraft.value.trim()) {
+    panelError.value = '本体 YAML 内容不能为空。'
     return
   }
   mutating.value = true
@@ -193,14 +349,47 @@ async function saveEditedSpec() {
       method: 'PUT',
       headers: revisionHeaders(),
       body: json({
-        spec: parsed,
+        spec_yaml: specYamlDraft.value,
         auto_materialize: autoMaterialize.value,
+        activate: !autoMaterialize.value && activateWithoutMaterialize.value,
         parent_version_id: record.value?.version_id || null,
       }),
     })
-    applyMutationResponse(data, `已保存本体草稿版本 ${data.ontology?.version_id || ''}`)
+    const savedId = data.ontology?.version_id || ''
+    const statusText = data.ontology?.status === 'active'
+      ? `已将 YAML 回写至关系型本体表并激活版本 ${savedId}`
+      : `已将 YAML 回写至关系型本体表，生成草稿版本 ${savedId}`
+    applyMutationResponse(data, statusText)
   } catch (exception) {
-    panelError.value = exception instanceof Error ? exception.message : '保存本体版本失败，请重试。'
+    panelError.value = exception instanceof Error ? exception.message : '保存本体 YAML 失败，请重试。'
+  } finally {
+    mutating.value = false
+  }
+}
+
+async function consolidateVariants() {
+  if (!record.value) return
+  panelError.value = ''
+  notice.value = ''
+  mutating.value = true
+  try {
+    await ensureSession(props.projectId)
+    const data = await request<OntologyResponse>(`${projectPath(props.projectId)}/ontology/consolidate-variants`, {
+      method: 'POST',
+      headers: revisionHeaders(),
+      body: json({
+        version_id: record.value.version_id,
+        auto_materialize: false,
+        activate: false,
+      }),
+    })
+    const c = data.consolidation
+    const msg = c
+      ? `已生成合并清理草稿 ${data.ontology?.version_id || ''}：概念 ${c.concepts_before} → ${c.concepts_after}，关系 ${c.relations_before} → ${c.relations_after}（请在拓扑图或 YAML 中复核后物化）`
+      : `已生成合并清理草稿 ${data.ontology?.version_id || ''}`
+    applyMutationResponse(data, msg)
+  } catch (exception) {
+    panelError.value = exception instanceof Error ? exception.message : '合并同名变体失败，请重试。'
   } finally {
     mutating.value = false
   }
@@ -250,7 +439,7 @@ async function activateSelectedVersion(rematerialize: boolean) {
   }
 }
 
-async function exportOntology(format: 'ossie' | 'owl_turtle' | 'owl_jsonld') {
+async function exportOntology(format: 'yaml' | 'ossie' | 'owl_turtle' | 'owl_jsonld') {
   panelError.value = ''
   copiedExport.value = false
   exporting.value = true
@@ -384,6 +573,7 @@ async function runAgentRuntimePreview() {
 
 watch(() => props.projectId, () => {
   lastMaterialization.value = null
+  lastConsolidation.value = null
   exportResult.value = null
   ontologyRecall.value = null
   dualContext.value = null
@@ -410,7 +600,7 @@ onUnmounted(() => {
           <span v-if="record" class="badge">{{ originLabels[record.origin] || record.origin }}</span>
         </div>
         <p class="field-hint">
-          内部采用关系型本体存储，支持单宽表拆多概念与多宽表统一归并；对外按 Apache Ossie / OWL 2 交付，修改后可零 LLM 确定性重物化业务图谱。
+          本体层定义业务概念、中文名称、语义关系与物理表列映射，所有实例节点均由本体连接数据源派生；支持交互式拓扑浏览、YAML 直接编辑回写关系型本体表，以及零 LLM 确定性重物化。
         </p>
       </div>
       <div class="actions">
@@ -454,7 +644,7 @@ onUnmounted(() => {
       <div class="panel-body">
         <p v-if="lastMaterialization.passed" class="note">
           已发布图谱版本 <strong class="mono">{{ lastMaterialization.graph_version || '当前发布' }}</strong> ·
-          节点 <strong>{{ lastMaterialization.nodes }}</strong> 个 · 关系 <strong>{{ lastMaterialization.edges }}</strong> 条。
+          派生节点 <strong>{{ lastMaterialization.nodes }}</strong> 个 · 派生关系 <strong>{{ lastMaterialization.edges }}</strong> 条。
         </p>
         <p v-else class="note amber">
           新本体版本 <strong class="mono">{{ lastMaterialization.version_id }}</strong> 未通过数据与约束校验，系统已执行 Fail-Closed 保护：
@@ -497,7 +687,7 @@ onUnmounted(() => {
     <template v-else>
       <section class="panel">
         <div class="panel-head">
-          <h2>版本与总览</h2>
+          <h2>版本与两层总览</h2>
           <label class="version-picker">
             <span>选择本体版本</span>
             <select aria-label="选择本体版本" :value="selectedVersionId" :disabled="loading || mutating" @change="selectVersion">
@@ -511,18 +701,53 @@ onUnmounted(() => {
         <div class="panel-body">
           <div class="ontology-metrics">
             <div><small>本体名称</small><strong>{{ record.spec.name }}</strong></div>
-            <div><small>概念数</small><strong>{{ record.spec.concepts.length }}</strong></div>
-            <div><small>关系数</small><strong>{{ record.spec.relations.length }}</strong></div>
-            <div><small>物理映射数</small><strong>{{ record.spec.mappings.length }}</strong></div>
-            <div><small>约束规则数</small><strong>{{ record.spec.rules?.length || 0 }}</strong></div>
-            <div><small>绑定图谱版本</small><strong class="mono">{{ record.materialized_graph_version || '未物化' }}</strong></div>
+            <div>
+              <small>本体概念</small>
+              <strong>{{ record.spec.concepts.length }}</strong>
+              <span v-if="variantSummary && variantSummary.variant_concepts > 0" class="metric-sub">
+                {{ variantSummary.canonical_concept_families }} 个主家族 · {{ variantSummary.variant_concepts }} 变体
+              </span>
+            </div>
+            <div>
+              <small>本体关系</small>
+              <strong>{{ record.spec.relations.length }}</strong>
+              <span v-if="variantSummary && variantSummary.variant_relations > 0" class="metric-sub">
+                {{ variantSummary.canonical_relation_families }} 个主家族 · {{ variantSummary.variant_relations }} 变体
+              </span>
+            </div>
+            <div><small>物理表列映射</small><strong>{{ record.spec.mappings.length }}</strong></div>
+            <div><small>约束规则</small><strong>{{ record.spec.rules?.length || 0 }}</strong></div>
+            <div>
+              <small>派生实例图谱</small>
+              <strong v-if="derivedStats && (derivedStats.total_nodes > 0 || derivedStats.total_edges > 0)">
+                {{ derivedStats.total_nodes.toLocaleString() }} 节点 / {{ derivedStats.total_edges.toLocaleString() }} 边
+              </strong>
+              <strong v-else class="mono">{{ record.materialized_graph_version || '未物化' }}</strong>
+            </div>
           </div>
+
+          <div v-if="hasVariantExplosion && variantSummary" class="variant-alert" role="status">
+            <div>
+              <strong>检测到同名定义变体分裂</strong>
+              <p class="field-hint">
+                当前本体包含 <strong>{{ variantSummary.variant_concepts }}</strong> 个概念变体与
+                <strong>{{ variantSummary.variant_relations }}</strong> 个关系变体（可归并为
+                {{ variantSummary.canonical_concept_families }} 个概念家族 / {{ variantSummary.canonical_relation_families }} 个关系家族）。
+                这通常由工作流中多个并行节点重复抽取同一批物理表或存在定义契约差异导致。
+              </p>
+            </div>
+            <button class="btn small" :disabled="locked" @click="consolidateVariants">
+              合并同名变体（生成清理草稿）
+            </button>
+          </div>
+
           <p v-if="record.spec.description || record.spec.purpose" class="field-hint">
             {{ record.spec.description || record.spec.purpose }}
           </p>
           <p class="field-hint mono">
             Digest: {{ record.ontology_digest.slice(0, 16) }} · 创建时间：{{ record.created_at }}
             <template v-if="record.parent_version_id"> · 父版本：{{ record.parent_version_id }}</template>
+            <template v-if="record.materialized_graph_version"> · 绑定图谱：{{ record.materialized_graph_version }}</template>
           </p>
           <div v-if="record.diagnostics?.length" class="note amber">
             <strong>历史校验诊断（{{ record.diagnostics.length }} 条）</strong>
@@ -533,181 +758,244 @@ onUnmounted(() => {
         </div>
       </section>
 
+      <!-- 3-Mode Ontology Workspace Switcher -->
       <section class="panel">
-        <div class="panel-head">
-          <h2>概念与属性定义（{{ record.spec.concepts.length }}）</h2>
-        </div>
-        <div class="panel-body">
-          <div v-if="record.spec.concepts.length" class="table-scroll">
-            <table aria-label="本体概念列表">
-              <thead>
-                <tr>
-                  <th>概念名称</th>
-                  <th>类型</th>
-                  <th>身份键</th>
-                  <th>继承 / 别名</th>
-                  <th>属性槽位</th>
-                  <th>说明</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="concept in record.spec.concepts" :key="concept.name">
-                  <td>
-                    <strong>{{ concept.name }}</strong>
-                    <div v-if="concept.identity_domain" class="field-hint mono">域：{{ concept.identity_domain }}</div>
-                  </td>
-                  <td><span class="badge">{{ concept.kind || 'entity' }}</span></td>
-                  <td class="mono">{{ concept.key_names?.join(', ') || '—' }}</td>
-                  <td>
-                    <div v-if="concept.extends?.length">继承：{{ concept.extends.join('、') }}</div>
-                    <div v-if="concept.surface_names?.length" class="field-hint">别名：{{ concept.surface_names.join('、') }}</div>
-                    <span v-if="!concept.extends?.length && !concept.surface_names?.length">—</span>
-                  </td>
-                  <td>
-                    <span v-if="!concept.properties?.length">—</span>
-                    <ul v-else class="prop-list">
-                      <li v-for="prop in concept.properties" :key="prop.name">
-                        <span class="mono">{{ prop.name }}</span>
-                        <span class="muted"> ({{ prop.datatype || 'String' }})</span>
-                        <span v-if="prop.is_label" class="badge blue">标签</span>
-                      </li>
-                    </ul>
-                  </td>
-                  <td>{{ concept.description || '—' }}</td>
-                </tr>
-              </tbody>
-            </table>
+        <div class="panel-head workspace-head">
+          <div class="mode-tabs" role="tablist" aria-label="本体视图切换">
+            <button
+              role="tab"
+              :aria-selected="viewMode === 'graph'"
+              class="mode-tab"
+              :class="{ active: viewMode === 'graph' }"
+              @click="viewMode = 'graph'"
+            >本体拓扑图</button>
+            <button
+              role="tab"
+              :aria-selected="viewMode === 'catalog'"
+              class="mode-tab"
+              :class="{ active: viewMode === 'catalog' }"
+              @click="viewMode = 'catalog'"
+            >结构清单（{{ record.spec.concepts.length }} / {{ record.spec.relations.length }}）</button>
+            <button
+              role="tab"
+              :aria-selected="viewMode === 'yaml'"
+              class="mode-tab"
+              :class="{ active: viewMode === 'yaml' }"
+              @click="viewMode = 'yaml'"
+            >YAML 编辑</button>
           </div>
-          <p v-else class="field-hint">暂无概念定义。</p>
+          <span v-if="viewMode === 'graph'" class="field-hint">点击任意概念卡片查看属性槽位、关联关系与物理表映射</span>
+          <span v-else-if="viewMode === 'yaml'" class="badge">YAML 保存后原子回写至 6 张关系型本体表</span>
+          <span v-else class="field-hint">展示中文业务名称、技术标识与派生实例统计</span>
         </div>
-      </section>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2>关系定义（{{ record.spec.relations.length }}）</h2>
+        <!-- Mode 1: Interactive Ontology Topology Graph -->
+        <div v-if="viewMode === 'graph'" class="panel-body">
+          <OntologyGraph
+            :spec="record.spec"
+            :derived-stats="derivedStats"
+            @edit-concept="jumpToYamlConcept"
+          />
         </div>
-        <div class="panel-body">
-          <div v-if="record.spec.relations.length" class="table-scroll">
-            <table aria-label="本体关系列表">
-              <thead>
-                <tr>
-                  <th>关系名</th>
-                  <th>方向（源概念 → 目标概念）</th>
-                  <th>语义角色 / 基数</th>
-                  <th>逻辑特征</th>
-                  <th>说明</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="rel in record.spec.relations" :key="rel.name">
-                  <td><strong>{{ rel.name }}</strong></td>
-                  <td>{{ rel.source_concept }} → {{ rel.target_concept }}</td>
-                  <td>{{ rel.relation_role || 'auto' }}<span v-if="rel.multiplicity"> · {{ rel.multiplicity }}</span></td>
-                  <td>
-                    <span v-if="rel.acyclic" class="badge">无环</span>
-                    <span v-if="rel.is_transitive" class="badge">传递</span>
-                    <span v-if="rel.is_symmetric" class="badge">对称</span>
-                    <span v-if="rel.inverse_of" class="badge">逆:{{ rel.inverse_of }}</span>
-                    <span v-if="!rel.acyclic && !rel.is_transitive && !rel.is_symmetric && !rel.inverse_of">—</span>
-                  </td>
-                  <td>{{ rel.description || '—' }}</td>
-                </tr>
-              </tbody>
-            </table>
+
+        <!-- Mode 2: Structured Tables (with Chinese display names & derived counts) -->
+        <div v-else-if="viewMode === 'catalog'" class="panel-body catalog-stack">
+          <div>
+            <h3 class="sub-heading">概念与属性定义（{{ record.spec.concepts.length }}）</h3>
+            <div v-if="record.spec.concepts.length" class="table-scroll">
+              <table aria-label="本体概念列表">
+                <thead>
+                  <tr>
+                    <th>中文名称 / 技术标识</th>
+                    <th>身份键</th>
+                    <th>派生实例</th>
+                    <th>继承 / 别名</th>
+                    <th>属性槽位</th>
+                    <th>说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="concept in record.spec.concepts" :key="concept.name">
+                    <td>
+                      <div class="name-cell">
+                        <strong>{{ conceptDisplay(concept) }}</strong>
+                        <span class="badge">{{ concept.kind || 'entity' }}</span>
+                      </div>
+                      <div class="field-hint mono">{{ concept.name }}</div>
+                      <div v-if="concept.identity_domain" class="field-hint mono">域：{{ concept.identity_domain }}</div>
+                    </td>
+                    <td class="mono">{{ concept.key_names?.join(', ') || '—' }}</td>
+                    <td>
+                      <span
+                        v-if="derivedStats?.entity_counts?.[concept.name]"
+                        class="badge blue"
+                      >{{ derivedStats.entity_counts[concept.name] }}</span>
+                      <span v-else class="muted">0</span>
+                    </td>
+                    <td>
+                      <div v-if="concept.extends?.length">继承：{{ concept.extends.join('、') }}</div>
+                      <div v-if="concept.surface_names?.length" class="field-hint">别名：{{ concept.surface_names.join('、') }}</div>
+                      <span v-if="!concept.extends?.length && !concept.surface_names?.length">—</span>
+                    </td>
+                    <td>
+                      <span v-if="!concept.properties?.length">—</span>
+                      <ul v-else class="prop-list">
+                        <li v-for="prop in concept.properties" :key="prop.name">
+                          <strong>{{ prop.display_name || prop.name }}</strong>
+                          <span class="mono muted"> {{ prop.name }} ({{ prop.datatype || 'String' }})</span>
+                          <span v-if="prop.is_label" class="badge blue">标签</span>
+                        </li>
+                      </ul>
+                    </td>
+                    <td>{{ concept.description || '—' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p v-else class="field-hint">暂无概念定义。</p>
           </div>
-          <p v-else class="field-hint">暂无关系定义。</p>
-        </div>
-      </section>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2>物理表与列映射（{{ record.spec.mappings.length }}）</h2>
-        </div>
-        <div class="panel-body">
-          <div v-if="record.spec.mappings.length" class="table-scroll">
-            <table aria-label="物理映射列表">
-              <thead>
-                <tr>
-                  <th>映射目标</th>
-                  <th>类型</th>
-                  <th>物理数据表</th>
-                  <th>列绑定详情</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(mapping, index) in record.spec.mappings" :key="mapping.mapping_id || index">
-                  <td><strong>{{ mapping.target_id }}</strong></td>
-                  <td><span class="badge">{{ mapping.target_kind }}</span></td>
-                  <td class="mono">{{ mapping.source_id }}:{{ mapping.schema }}.{{ mapping.table }}</td>
-                  <td class="mono">{{ formatMappingColumns(mapping) }}</td>
-                </tr>
-              </tbody>
-            </table>
+          <div>
+            <h3 class="sub-heading">关系定义（{{ record.spec.relations.length }}）</h3>
+            <div v-if="record.spec.relations.length" class="table-scroll">
+              <table aria-label="本体关系列表">
+                <thead>
+                  <tr>
+                    <th>关系名 / 标识</th>
+                    <th>方向（源概念 → 目标概念）</th>
+                    <th>语义角色 / 基数</th>
+                    <th>派生边数</th>
+                    <th>逻辑特征</th>
+                    <th>说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="rel in record.spec.relations" :key="rel.name">
+                    <td>
+                      <strong>{{ relationDisplay(rel) }}</strong>
+                      <div class="field-hint mono">{{ rel.name }}</div>
+                    </td>
+                    <td>
+                      <strong>{{ conceptDisplayMap.get(rel.source_concept) || rel.source_concept }}</strong>
+                      →
+                      <strong>{{ conceptDisplayMap.get(rel.target_concept) || rel.target_concept }}</strong>
+                    </td>
+                    <td>
+                      <span class="badge">{{ roleLabels[rel.relation_role || 'auto'] || rel.relation_role }}</span>
+                      <span v-if="rel.multiplicity" class="muted"> · {{ rel.multiplicity }}</span>
+                    </td>
+                    <td>
+                      <span
+                        v-if="derivedStats?.relation_counts?.[rel.name]"
+                        class="badge blue"
+                      >{{ derivedStats.relation_counts[rel.name] }}</span>
+                      <span v-else class="muted">0</span>
+                    </td>
+                    <td>
+                      <span v-if="rel.acyclic" class="badge">无环</span>
+                      <span v-if="rel.is_transitive" class="badge">传递</span>
+                      <span v-if="rel.is_symmetric" class="badge">对称</span>
+                      <span v-if="rel.inverse_of" class="badge">逆:{{ rel.inverse_of }}</span>
+                      <span v-if="!rel.acyclic && !rel.is_transitive && !rel.is_symmetric && !rel.inverse_of">—</span>
+                    </td>
+                    <td>{{ rel.description || '—' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p v-else class="field-hint">暂无关系定义。</p>
           </div>
-          <p v-else class="field-hint">暂无物理表映射（纯概念本体可导入后补充映射再物化）。</p>
-        </div>
-      </section>
 
-      <section v-if="record.spec.rules?.length" class="panel">
-        <div class="panel-head">
-          <h2>约束与规则（{{ record.spec.rules.length }}）</h2>
-        </div>
-        <div class="panel-body">
-          <div class="table-scroll">
-            <table aria-label="本体规则列表">
-              <thead>
-                <tr><th>规则名</th><th>种类</th><th>适用目标</th><th>表达式</th><th>说明</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="(rule, index) in record.spec.rules" :key="rule.rule_id || index">
-                  <td><strong>{{ rule.name }}</strong></td>
-                  <td><span class="badge">{{ rule.rule_kind }}</span></td>
-                  <td class="mono">{{ rule.target_id || '全局' }}</td>
-                  <td class="mono">{{ rule.expression }}</td>
-                  <td>{{ rule.description || '—' }}</td>
-                </tr>
-              </tbody>
-            </table>
+          <div>
+            <h3 class="sub-heading">物理表与列映射（{{ record.spec.mappings.length }}）</h3>
+            <div v-if="record.spec.mappings.length" class="table-scroll">
+              <table aria-label="物理映射列表">
+                <thead>
+                  <tr>
+                    <th>映射目标</th>
+                    <th>类型</th>
+                    <th>物理数据表</th>
+                    <th>列绑定详情</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(mapping, index) in record.spec.mappings" :key="mapping.mapping_id || index">
+                    <td>
+                      <strong>{{ targetDisplayLabel(mapping.target_kind, mapping.target_id) }}</strong>
+                      <div class="field-hint mono">{{ mapping.target_id }}</div>
+                    </td>
+                    <td><span class="badge">{{ mapping.target_kind }}</span></td>
+                    <td class="mono">{{ mapping.source_id }}:{{ mapping.schema }}.{{ mapping.table }}</td>
+                    <td class="mono">{{ formatMappingColumns(mapping) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p v-else class="field-hint">暂无物理表映射（纯概念本体可导入后补充映射再物化）。</p>
+          </div>
+
+          <div v-if="record.spec.rules?.length">
+            <h3 class="sub-heading">约束与规则（{{ record.spec.rules.length }}）</h3>
+            <div class="table-scroll">
+              <table aria-label="本体规则列表">
+                <thead>
+                  <tr><th>规则名</th><th>种类</th><th>适用目标</th><th>表达式</th><th>说明</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(rule, index) in record.spec.rules" :key="rule.rule_id || index">
+                    <td><strong>{{ rule.name }}</strong></td>
+                    <td><span class="badge">{{ rule.rule_kind }}</span></td>
+                    <td class="mono">{{ rule.target_id || '全局' }}</td>
+                    <td class="mono">{{ rule.expression }}</td>
+                    <td>{{ rule.description || '—' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
-      </section>
 
-      <details class="panel" :open="editorOpen" @toggle="editorOpen = ($event.currentTarget as HTMLDetailsElement).open">
-        <summary class="panel-head clickable-summary">
-          <h2>编辑本体定义与触发重物化</h2>
-          <span class="badge">不可变版本 · Fail-Closed 保护</span>
-        </summary>
-        <div class="panel-body">
+        <!-- Mode 3: YAML-First Editor (writes atomically back to 6 relational SQLite tables) -->
+        <div v-else class="panel-body">
           <p class="field-hint">
-            每次保存都会生成新的不可变版本（例如 ont_v2）。开启“保存后自动重新物化”时，将跳过 LLM 直接基于当前授权数据源确定性校验并重建物化图谱；若校验失败则自动回退保护原激活版本。
+            支持业界标准的 YAML 格式直接编辑本体概念（含中文 <code>display_name</code>）、关系、属性与物理表列映射。
+            保存后后端会解析校验该 YAML 并原子回写到 6 张关系型本体表，生成新的不可变版本（例如 <span class="mono">ont_v2</span>）；开启自动重物化将零 LLM 确定性重建实例图谱，校验失败自动 Fail-Closed 保护原激活版本。
           </p>
-          <label class="sr-only" for="ontology-spec-editor">本体 JSON 定义</label>
+          <label class="sr-only" for="ontology-spec-editor">本体 YAML 定义</label>
           <textarea
             id="ontology-spec-editor"
-            v-model="specDraft"
+            ref="yamlTextarea"
+            v-model="specYamlDraft"
             class="code-editor ontology-editor"
             :disabled="locked"
             spellcheck="false"
           />
-        </div>
-        <div class="panel-footer">
-          <label class="checkbox-line">
-            <input v-model="autoMaterialize" type="checkbox" :disabled="locked" />
-            保存后自动重新物化（零 LLM）
-          </label>
-          <div class="actions">
-            <button class="btn" :disabled="locked" @click="syncDraftFromRecord(record)">重置为当前版本</button>
-            <button class="btn primary" :disabled="locked" @click="saveEditedSpec">
-              {{ mutating ? '保存中…' : '保存新版本' }}
-            </button>
+          <div class="yaml-footer">
+            <div class="yaml-options">
+              <label class="checkbox-line">
+                <input v-model="autoMaterialize" type="checkbox" :disabled="locked" />
+                保存后自动重新物化（零 LLM）
+              </label>
+              <label v-if="!autoMaterialize" class="checkbox-line">
+                <input v-model="activateWithoutMaterialize" type="checkbox" :disabled="locked" />
+                保存后立即激活此本体版本（立即生效中文名与拓扑，不重跑数据源）
+              </label>
+            </div>
+            <div class="actions">
+              <button class="btn" :disabled="locked" @click="resetYamlDraft">重置为当前版本</button>
+              <button class="btn primary" :disabled="locked" @click="saveEditedYaml">
+                {{ mutating ? '保存中…' : '保存新版本' }}
+              </button>
+            </div>
           </div>
         </div>
-      </details>
+      </section>
 
       <section class="panel">
         <div class="panel-head">
-          <h2>标准协议导出（Apache Ossie / OWL 2）</h2>
+          <h2>标准协议导出（YAML / Apache Ossie / OWL 2）</h2>
           <div class="actions">
+            <button class="btn small" :disabled="exporting" @click="exportOntology('yaml')">导出本体 YAML</button>
             <button class="btn small" :disabled="exporting" @click="exportOntology('ossie')">导出 Apache Ossie (3 YAML)</button>
             <button class="btn small" :disabled="exporting" @click="exportOntology('owl_turtle')">导出 OWL 2 (Turtle)</button>
             <button class="btn small" :disabled="exporting" @click="exportOntology('owl_jsonld')">导出 OWL 2 (JSON-LD)</button>
@@ -894,7 +1182,7 @@ onUnmounted(() => {
 .version-picker select { min-width: 260px; max-width: 100%; }
 .ontology-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -905,11 +1193,71 @@ onUnmounted(() => {
   background: var(--surface-subtle, #fafbfc);
 }
 .ontology-metrics small { display: block; color: var(--muted, #667085); font-size: 11.5px; margin-bottom: 4px; }
-.ontology-metrics strong { font-size: 16px; font-weight: 650; color: var(--ink-strong, #101828); font-variant-numeric: tabular-nums; }
+.ontology-metrics strong { display: block; font-size: 15.5px; font-weight: 650; color: var(--ink-strong, #101828); font-variant-numeric: tabular-nums; }
+.metric-sub { display: block; margin-top: 3px; font-size: 11px; color: #b45309; }
+.variant-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+}
+.variant-alert strong { font-size: 13px; }
+.variant-alert .field-hint { margin: 4px 0 0; color: #78350f; }
+.workspace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.mode-tabs {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  gap: 2px;
+}
+.mode-tab {
+  padding: 6px 13px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #475569;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.mode-tab:hover { color: #0f172a; }
+.mode-tab.active {
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.catalog-stack { display: grid; gap: 20px; }
+.sub-heading { margin: 0 0 10px; font-size: 13.5px; font-weight: 650; color: var(--ink-strong, #101828); }
+.name-cell { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .prop-list, .diagnostic-list, .compact-list { margin: 4px 0 0; padding-left: 18px; }
 .prop-list li, .diagnostic-list li, .compact-list li { margin: 3px 0; }
-.ontology-editor { min-height: 280px; }
+.ontology-editor { min-height: 400px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12.5px; line-height: 1.55; }
 .short-editor { min-height: 110px; }
+.yaml-footer {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.yaml-options { display: grid; gap: 6px; }
 .clickable-summary { cursor: pointer; list-style: none; }
 .export-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .export-preview { max-height: 360px; overflow: auto; }

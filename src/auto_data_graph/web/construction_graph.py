@@ -337,12 +337,114 @@ def project_retriever(config, *, refresh=False, embedding_api_key=None, model_ap
     return retriever, result
 
 
-def vocabulary(graph):
+def _ontology_display_overlay(config) -> tuple[dict[str, str], dict[str, str]]:
+    """Read active ontology display names (best-effort) so Chinese labels appear immediately."""
+    output_dir = getattr(config, 'output_dir', None) if config is not None else None
+    if not output_dir:
+        return {}, {}
+    try:
+        import sqlite3
+        db_path = io_path(Path(output_dir)) / 'ontology' / 'ontology.sqlite'
+        if not db_path.is_file() or db_path.is_symlink():
+            return {}, {}
+        conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
+        try:
+            row = conn.execute(
+                "SELECT version_id FROM ontology_version WHERE status = 'active' ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return {}, {}
+            vid = row[0]
+            c_cols = {r[1] for r in conn.execute("PRAGMA table_info(ontology_concept)").fetchall()}
+            r_cols = {r[1] for r in conn.execute("PRAGMA table_info(ontology_relation)").fetchall()}
+            concepts = (
+                {
+                    str(n): str(dn).strip()
+                    for n, dn in conn.execute(
+                        "SELECT name, display_name FROM ontology_concept WHERE version_id = ? AND display_name != ''",
+                        (vid,),
+                    ).fetchall()
+                }
+                if 'display_name' in c_cols
+                else {}
+            )
+            relations = (
+                {
+                    str(n): str(dn).strip()
+                    for n, dn in conn.execute(
+                        "SELECT name, display_name FROM ontology_relation WHERE version_id = ? AND display_name != ''",
+                        (vid,),
+                    ).fetchall()
+                }
+                if 'display_name' in r_cols
+                else {}
+            )
+            return concepts, relations
+        finally:
+            conn.close()
+    except Exception:
+        return {}, {}
+
+
+def vocabulary(graph, *, config=None):
+    from auto_data_graph.ontology.compiler import derive_concept_display_name, derive_relation_display_name
+
     definitions = graph.get("definitions", {})
-    return {"entity_types": [{"name": e["type"], **({'display_label': e['original_type']} if e.get('original_type') else {}), "description": e.get("description", "")}
-                             for e in definitions.get("entities", [])],
-            "relations": [{"name": e["type"], **({'display_label': e['original_type']} if e.get('original_type') else {}), "description": e.get("description", "")}
-                          for e in definitions.get("relations", [])], "properties": []}
+    raw_ds = graph.get("display_schema") if isinstance(graph.get("display_schema"), dict) else {}
+    ds_entities = {
+        str(item.get("name")): str(item.get("display_label") or "").strip()
+        for item in (raw_ds.get("entity_types") or [])
+        if isinstance(item, dict) and item.get("name")
+    }
+    ds_relations = {
+        str(item.get("name")): str(item.get("display_label") or "").strip()
+        for item in (raw_ds.get("relations") or [])
+        if isinstance(item, dict) and item.get("name")
+    }
+    ont_entities, ont_relations = _ontology_display_overlay(config)
+
+    entity_types = []
+    concept_labels: dict[str, str] = {}
+    for e in definitions.get("entities", []):
+        name = str(e.get("type") or "")
+        explicit = ont_entities.get(name) or ds_entities.get(name) or str(e.get("display_name") or "").strip()
+        derived = derive_concept_display_name(
+            name=name,
+            display_name=explicit,
+            surface_names=list(e.get("surface_names") or []),
+            description=str(e.get("description") or ""),
+        )
+        concept_labels[name] = derived
+        entry = {"name": name, "description": e.get("description", "")}
+        if derived and (derived != name or e.get("original_type")):
+            entry["display_label"] = derived
+        elif e.get("original_type"):
+            entry["display_label"] = e["original_type"]
+        entity_types.append(entry)
+
+    relations = []
+    for r in definitions.get("relations", []):
+        name = str(r.get("type") or "")
+        explicit = ont_relations.get(name) or ds_relations.get(name) or str(r.get("display_name") or "").strip()
+        src_type = str(r.get("source_type") or "")
+        dst_type = str(r.get("target_type") or "")
+        derived = derive_relation_display_name(
+            name=name,
+            display_name=explicit,
+            source_label=concept_labels.get(src_type, ""),
+            target_label=concept_labels.get(dst_type, ""),
+            relation_role=str(r.get("relation_role") or "auto"),
+            hierarchy_orientation=r.get("hierarchy_orientation"),
+            description=str(r.get("description") or ""),
+        )
+        entry = {"name": name, "description": r.get("description", "")}
+        if derived and (derived != name or r.get("original_type")):
+            entry["display_label"] = derived
+        elif r.get("original_type"):
+            entry["display_label"] = r["original_type"]
+        relations.append(entry)
+
+    return {"entity_types": entity_types, "relations": relations, "properties": list(raw_ds.get("properties") or [])}
 
 
 def _listed(item):
@@ -493,7 +595,7 @@ def graph_page(config, *, layer="business", offset=0, limit=240, q="", kind="", 
             "pending_cycle_count": len(graph.get('context_cycle_diagnostics', [])),
             "pending_relation_count": len(graph.get('unresolved_relations', [])),
             "context_cycle_diagnostics": graph.get('context_cycle_diagnostics', [])[review_offset:review_offset+200] if include_candidates else [],
-            "display_schema": vocabulary(graph), "semantic_origin": "agent_authored", "complete_batches": True}
+            "display_schema": vocabulary(graph, config=config), "semantic_origin": "agent_authored", "complete_batches": True}
 
 
 def _catalog_tables_for_config(config):
@@ -673,7 +775,7 @@ def graph_details(config, *, entity_id=None, fact_id=None, offset=0, include_can
             "facts": facts, "supports": supports, "rules": list(mappings.values()),
             "nodes": [_listed(n) for n in graph["nodes"] if n["id"] in endpoints],
             "standard_nodes": standard_nodes,
-            "display_schema": vocabulary(graph),
+            "display_schema": vocabulary(graph, config=config),
             "total_facts": total_facts, "total_supports": total_supports, "supports_truncated": total_supports > 500,
             "total_incident_edges": sum(entity_id in (e['source'], e['target']) for e in graph['edges']) if entity_id else None,
             "next_offset": offset + len(facts) if offset + len(facts) < total_facts else None,

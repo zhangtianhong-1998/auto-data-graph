@@ -43,7 +43,7 @@ def merge_property_values(existing, incoming, seen):
 def definition_contract(definition):
     """Compare meaning independently of presentation and internal variant names."""
     result = {k: deepcopy(v) for k, v in definition.items()
-              if k not in {'description', 'display_mode', 'surface_names', 'relation_role',
+              if k not in {'description', 'display_name', 'display_mode', 'surface_names', 'relation_role',
                            'original_type', 'definition_variant',
                            'identity_evidence_refs', 'identity_explanations'}}
     result['type'] = definition.get('original_type', definition['type'])
@@ -312,6 +312,9 @@ def merge_definition(previous, incoming):
     descriptions = sorted({d.get('description', '') for d in (previous, incoming)} - {''})
     if descriptions:
         result['description'] = descriptions[0]
+    display_names = sorted({str(d.get('display_name') or '').strip() for d in (previous, incoming)} - {''})
+    if display_names:
+        result['display_name'] = display_names[0]
     if 'display_mode' in previous or 'display_mode' in incoming:
         modes = {d.get('display_mode', 'auto') for d in (previous, incoming)}
         result['display_mode'] = next(iter(modes)) if len(modes) == 1 else 'auto'

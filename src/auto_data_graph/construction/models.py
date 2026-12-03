@@ -131,6 +131,8 @@ class ColumnEndpoint(ColumnReference):
 
 class EntityDefinition(StrictModel):
     type: str = Field(min_length=1, max_length=100)
+    display_name: str = Field(default="", max_length=160,
+        description='Concise human-readable display name in the user goal language (e.g. Chinese business name like "指标" or "客户群").')
     description: str = Field(default="", max_length=4000)
     key_names: list[str] = Field(min_length=1, max_length=32)
     identity_scope: Literal['unknown', 'global', 'scoped'] = Field(default='unknown',
@@ -153,6 +155,8 @@ class EntityDefinition(StrictModel):
     @model_serializer(mode='wrap')
     def omit_unused_identity_interpretations(self, handler):
         result = handler(self)
+        if not self.display_name:
+            result.pop('display_name', None)
         if not self.identity_explanations:
             result.pop('identity_explanations', None)
         if not self.surface_names:
@@ -246,6 +250,8 @@ class RelationMapping(SourceMapping):
 
 class RelationDefinition(StrictModel):
     type: str = Field(min_length=1, max_length=100)
+    display_name: str = Field(default="", max_length=160,
+        description='Concise human-readable relation name in the user goal language (e.g. "上级包含" or "按客户群切片").')
     description: str = Field(default="", max_length=4000)
     source_type: str = Field(min_length=1, max_length=100)
     target_type: str = Field(min_length=1, max_length=100)
@@ -267,6 +273,8 @@ class RelationDefinition(StrictModel):
     def omit_undeclared_orientation(self, handler):
         # Historical draft fingerprints and definition equality use the original payload.
         definition = handler(self)
+        if not self.display_name:
+            definition.pop('display_name', None)
         if self.hierarchy_orientation is None:
             definition.pop('hierarchy_orientation', None)
         if self.relation_role == 'auto':

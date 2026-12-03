@@ -245,6 +245,8 @@ const messages: Record<string, string> = {
   workspace_service_lock_invalid: '工作空间服务锁文件无效，请检查服务进程状态。',
   workspace_symlink_forbidden: '工作空间中禁止使用符号链接。',
   invalid_ontology_spec: '本体定义格式未通过校验，请检查概念、关系与物理映射字段。',
+  invalid_ontology_yaml: '本体 YAML 语法无效，或包含不支持的锚点/别名/自定义标签，请核对缩进与字段格式。',
+  ontology_yaml_too_large: '本体 YAML 体积超过限制（2MB），请精简后保存。',
   ontology_version_not_found: '找不到指定的本体版本，请刷新版本列表。',
   invalid_ossie_ontology: 'Apache Ossie 本体 YAML 格式无效，请检查语法与字段。',
   empty_owl_document: 'OWL 文档内容不能为空。',
