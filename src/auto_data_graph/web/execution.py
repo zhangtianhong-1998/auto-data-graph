@@ -1344,7 +1344,8 @@ class RunManager:
                     # original committed graph and its historical access remain immutable.
                     graph = {**committed['graph'], 'access_fingerprint': access_fingerprint(config)}
                     merge_summary = publish_premerged_graph(config.output_dir, config, merged=graph,
-                        included_units=list(plan.extract_ids), skipped_units=[], unit_attempts=attempts, mode='dag_merge')
+                        included_units=list(plan.extract_ids), skipped_units=[], unit_attempts=attempts, mode='dag_merge',
+                        project_id=pid)
                     wf_state["merge"] = {"status": "completed", "published_artifact_id": reused_artifacts[tid]['artifact_id'],
                                          **merge_summary}
                 else:
@@ -1620,6 +1621,7 @@ class RunManager:
                                 skipped_units=skipped_units,
                                 unit_attempts=attempts,
                                 mode="dag_merge",
+                                project_id=pid,
                             )
                         else:
                             terminal_contribs: list[dict] = []

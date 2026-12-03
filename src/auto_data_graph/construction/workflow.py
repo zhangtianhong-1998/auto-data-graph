@@ -543,6 +543,7 @@ def publish_premerged_graph(
     skipped_units: list[str],
     unit_attempts: dict[str, str],
     mode: str = 'dag_merge',
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     """Commit the Parquet graph, merge summary and candidate report with one manifest switch."""
     root_output = io_path(project_output_dir)
@@ -604,10 +605,24 @@ def publish_premerged_graph(
     )
     try:
         from auto_data_graph.ontology import OntologyStore, ontology_db_path
-        from auto_data_graph.ontology.materialize import capture_ontology_from_workspace
-        pid = project_config.isolation_domain or 'default'
-        existing_active = OntologyStore(ontology_db_path(root_output)).get_active(pid)
-        if existing_active is None or existing_active.origin != 'workflow_merge':
+        from auto_data_graph.ontology.materialize import (
+            _current_graph_version,
+            capture_ontology_from_workspace,
+        )
+        pid = project_id or project_config.isolation_domain or 'default'
+        store = OntologyStore(ontology_db_path(root_output))
+        existing_active = store.get_active(pid)
+        if existing_active is not None and existing_active.origin == 'workflow_merge':
+            final_graph_ver = _current_graph_version(root_output)
+            if final_graph_ver and final_graph_ver != existing_active.materialized_graph_version:
+                store.mark_status(
+                    pid,
+                    existing_active.version_id,
+                    existing_active.status,
+                    materialized_graph_version=final_graph_ver,
+                    activate=False,
+                )
+        else:
             capture_ontology_from_workspace(
                 pid,
                 root_output,

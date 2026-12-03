@@ -19,7 +19,7 @@ from typing import Any, Sequence
 
 from auto_data_graph.construction.access import access_fingerprint
 from auto_data_graph.construction.executor import execute_draft
-from auto_data_graph.construction.models import GraphDraft
+from auto_data_graph.construction.models import GraphDraft, draft_evidence_refs
 from auto_data_graph.construction.paths import io_path
 from auto_data_graph.construction.snapshot_registry import register_access_context
 from auto_data_graph.construction.workspace import GraphWorkspace, read_internal_yaml
@@ -132,7 +132,14 @@ def _collect_workspace_drafts(output_dir: Path) -> list[GraphDraft]:
             return
         ws = GraphWorkspace(construction_dir, str((manifest.get('current_graph') or {}).get('context_fingerprint') or 'capture'))
         publications = manifest.get('publications') or {}
-        draft_ids = list(publications.keys()) if publications else list((manifest.get('drafts') or {}).keys())
+        struct_pubs = manifest.get('structure_publications') or {}
+        draft_ids = (
+            list(publications.keys())
+            if publications
+            else list(struct_pubs.keys())
+            if struct_pubs
+            else list((manifest.get('drafts') or {}).keys())
+        )
         for did in draft_ids:
             try:
                 rec = ws.get_draft(did)
@@ -340,8 +347,10 @@ def materialize_ontology_version(
             active_adapters,
             tables,
             goal=config.goal,
+            max_working_bytes=config.max_working_bytes,
             scope_bindings=config.scope_bindings,
-            enable_co_projection=True,
+            enable_co_projection=bool(getattr(config, 'enable_co_projection', False)),
+            label_conflict_policy=config.fusion_policy.label_conflict_policy,
         )
 
     if not result.get('passed'):
@@ -376,6 +385,19 @@ def materialize_ontology_version(
     ws = GraphWorkspace(construction_dir, ctx_fp)
     ws.result_policy_id = policy_id
 
+    # Register carried evidence references from branch/merged specs in this materialization context
+    # so GraphWorkspace.save_draft never rejects cross-branch or cross-version evidence refs.
+    for ref in sorted(draft_evidence_refs(draft)):
+        ws.issue_evidence(
+            'ontology_version_evidence',
+            details={
+                'ontology_version': record.version_id,
+                'ontology_digest': record.ontology_digest,
+                'origin': record.origin,
+            },
+            ref=ref,
+        )
+
     saved = ws.save_draft(draft)
     ws.record_validation(
         draft.draft_id,
@@ -386,7 +408,12 @@ def materialize_ontology_version(
         graph=graph,
         read_window=result.get('read_window') or {},
     )
-    ws.publish(draft.draft_id, revision=saved.revision, graph=graph)
+    ws.publish(
+        draft.draft_id,
+        revision=saved.revision,
+        graph=graph,
+        fusion_policy=config.fusion_policy,
+    )
 
     graph_version = _current_graph_version(out)
     updated_rec = store.mark_status(

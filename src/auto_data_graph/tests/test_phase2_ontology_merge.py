@@ -734,3 +734,178 @@ def test_ontology_merge_only_units_routing():
     )
     plan = resolve_workflow_plan(wf)
     assert ontology_merge_only_units(wf, plan) == {'u1', 'u2'}
+
+
+# ---------------------------------------------------------------------------
+# 6. End-to-end real GraphWorkspace structure-mode branch capture + checkpoint
+#    + evidence_refs materialization + publish_premerged_graph sync
+# ---------------------------------------------------------------------------
+
+def test_real_workspace_structure_branch_capture_checkpoint_and_merge_e2e(tmp_path: Path):
+    """Reproduces the real worker structure-mode output layout (structure_publications & DraftRecord)."""
+    from auto_data_graph.construction.access import access_fingerprint
+    from auto_data_graph.construction.checkpoints import commit_checkpoint, load_checkpoint
+    from auto_data_graph.construction.structure import publish_structure, save_structure_check
+    from auto_data_graph.construction.workflow import publish_premerged_graph
+    from auto_data_graph.construction.workspace import GraphWorkspace, read_internal_yaml
+    from auto_data_graph.ontology.workflow_merge import capture_branch_ontology_contributor
+    from auto_data_graph.runtime.config import FusionPolicyConfig
+
+    cfg, _, _ = _build_three_table_fixture(tmp_path)
+    cfg = cfg.model_copy(update={
+        'fusion_policy': FusionPolicyConfig(label_conflict_policy='retain_variants'),
+    })
+
+    s_ex = _open_csv(Path(cfg.sources[0].path), 'excel_1', 'excel_bridge')
+    s_fin = _open_csv(Path(cfg.sources[1].path), 'db_fin', 'wide_finance')
+    s_org = _open_csv(Path(cfg.sources[2].path), 'db_org', 'wide_org')
+    try:
+        all_tables = s_ex.describe() + s_fin.describe() + s_org.describe()
+    finally:
+        s_ex.close()
+        s_fin.close()
+        s_org.close()
+
+    # Branch 1: real structure-mode publication (publish_structure writes structure_publications, NO current_graph!)
+    unit1_out = tmp_path / 'run_out' / 'units' / 'extract_1'
+    unit1_cfg = cfg.model_copy(update={'output_dir': str(unit1_out), 'construction_target': 'structure'})
+    ws1 = GraphWorkspace(unit1_out / 'construction', 'ctx_branch_1')
+    ws1.issue_evidence('table_catalog', details={'table': 'excel_bridge'}, ref='e1')
+    draft1 = GraphDraft(
+        draft_id='b1_metrics',
+        purpose='Branch 1 structure discovery',
+        evidence_refs=['e1'],
+        entities=[
+            EntityDefinition(
+                type='report_item',
+                display_name='报表指标',
+                description='Branch 1 metric',
+                key_names=['code'],
+                identity_scope='global',
+                identity_domain='enterprise_kpi',
+                identity_evidence_refs=['e1'],
+                mappings=[
+                    EntityMapping(
+                        source_id='excel_1', schema='public', table='excel_bridge',
+                        key_columns=['kpi_code'], label_column='kpi_name',
+                    ),
+                    EntityMapping(
+                        source_id='db_fin', schema='public', table='wide_finance',
+                        key_columns=['metric_id'], label_column='metric_name',
+                    ),
+                ],
+            )
+        ],
+        relations=[],
+    )
+    ws1.save_draft(draft1)
+    chk = save_structure_check(ws1, 'b1_metrics', all_tables, access=access_fingerprint(unit1_cfg))
+    assert chk['passed'] is True
+    pub = publish_structure(ws1, 'b1_metrics', access=access_fingerprint(unit1_cfg))
+    assert pub['status'] == 'ok'
+    # Confirm manifest has NO current_graph (exact reproduction of structure-mode worker output)
+    m1 = read_internal_yaml(unit1_out / 'construction' / 'manifest.yaml')
+    assert not m1.get('current_graph')
+    assert 'b1_metrics' in m1.get('structure_publications', {})
+
+    # Branch 2: saved DraftRecord only (simulating completed_with_gaps before publish_structure)
+    unit2_out = tmp_path / 'run_out' / 'units' / 'extract_2'
+    unit2_cfg = cfg.model_copy(update={'output_dir': str(unit2_out), 'construction_target': 'structure'})
+    ws2 = GraphWorkspace(unit2_out / 'construction', 'ctx_branch_2')
+    ws2.issue_evidence('table_catalog', details={'table': 'wide_org'}, ref='e2')
+    draft2 = GraphDraft(
+        draft_id='b2_orgs',
+        purpose='Branch 2 structure discovery',
+        evidence_refs=['e2'],
+        entities=[
+            EntityDefinition(
+                type='metric',
+                display_name='经营指标',
+                description='Branch 2 metric on shared bridge',
+                key_names=['code'],
+                mappings=[
+                    EntityMapping(
+                        source_id='excel_1', schema='public', table='excel_bridge',
+                        key_columns=['kpi_code'], label_column='kpi_name',
+                    ),
+                ],
+            ),
+            EntityDefinition(
+                type='organization',
+                display_name='组织架构',
+                description='Branch 2 org',
+                key_names=['org_code'],
+                mappings=[
+                    EntityMapping(
+                        source_id='db_org', schema='public', table='wide_org',
+                        key_columns=['org_code'], label_column='org_name',
+                    ),
+                ],
+            ),
+        ],
+        relations=[],
+    )
+    ws2.save_draft(draft2)
+
+    # Capture both branch contributors (previously returned None -> workflow_unit_publication_missing!)
+    contrib1 = capture_branch_ontology_contributor(unit1_out, 'extract_1', unit1_cfg)
+    contrib2 = capture_branch_ontology_contributor(unit2_out, 'extract_2', unit2_cfg)
+    assert contrib1 is not None and contrib2 is not None
+    assert contrib1['graph']['access_fingerprint'] == access_fingerprint(unit1_cfg)
+    assert 'e1' in contrib1['evidence_records']
+    assert (unit1_out / 'branch_ontology.yaml').is_file()
+    assert (unit1_out / 'branch_dossier.json').is_file()
+
+    # Verify commit_checkpoint & load_checkpoint round-trip cleanly on structure-mode contributors
+    rid = 'run_' + 'a' * 24
+    cp1 = commit_checkpoint(
+        cfg.output_dir, rid, 'extract_1', contrib1,
+        input_digest='d1', status='completed', graph_kind='node_delta',
+    )
+    cp2 = commit_checkpoint(
+        cfg.output_dir, rid, 'extract_2', contrib2,
+        input_digest='d2', status='completed_with_gaps', graph_kind='node_delta',
+    )
+    reloaded1 = load_checkpoint(cfg.output_dir, cp1)
+    reloaded2 = load_checkpoint(cfg.output_dir, cp2)
+    assert reloaded1['contributor_id'] == 'extract_1'
+    assert reloaded2['contributor_id'] == 'extract_2'
+
+    # Execute ontology_merge using reloaded checkpoints + unit_dirs (exact single-node resume path!)
+    mnode = WorkflowMergeNodeConfig(node_id='merge_1', label='本体融合', merge_mode='ontology_merge')
+    graph, report, did_materialize = execute_ontology_merge_node(
+        'proj_e2e',
+        cfg,
+        mnode,
+        [reloaded1, reloaded2],
+        output_dir=cfg.output_dir,
+        unit_dirs={'extract_1': unit1_out, 'extract_2': unit2_out},
+    )
+    assert did_materialize is True
+    assert report['materialization']['passed'] is True
+    assert report['materialization']['llm_calls'] == 0
+    # 2 unified metrics (KPI_001/1 auto-normalized!) + 2 organizations = 4 nodes
+    assert len(graph['nodes']) == 4
+
+    # Final publish_premerged_graph preserves workflow_merge ontology & syncs graph version
+    summary = publish_premerged_graph(
+        cfg.output_dir,
+        cfg,
+        merged=graph,
+        included_units=['extract_1', 'extract_2'],
+        skipped_units=[],
+        unit_attempts={'extract_1': rid, 'extract_2': rid},
+        mode='dag_merge',
+        project_id='proj_e2e',
+    )
+    assert summary['nodes'] == 4
+
+    store = OntologyStore(ontology_db_path(Path(cfg.output_dir)))
+    active = store.get_active('proj_e2e')
+    assert active is not None
+    assert active.origin == 'workflow_merge'
+    root_manifest = read_internal_yaml(Path(cfg.output_dir) / 'construction' / 'manifest.yaml')
+    assert active.materialized_graph_version == root_manifest['current_graph']['version_id']
+    # No spurious duplicate 'default' ontology record created
+    assert store.list_versions('default') == []
+

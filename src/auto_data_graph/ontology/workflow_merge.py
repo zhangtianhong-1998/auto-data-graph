@@ -61,29 +61,90 @@ def ontology_merge_only_units(wf: WorkflowConfig, plan) -> set[str]:
     return result
 
 
+def _load_draft_from_rel(construction_dir: Path, rel: Any) -> GraphDraft | None:
+    if not isinstance(rel, str) or not rel:
+        return None
+    root = construction_dir.resolve()
+    path = (root / rel).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        return None
+    try:
+        raw = read_internal_yaml(path)
+    except Exception:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    # Workspace files store GraphDraft inside a DraftRecord or structure artifact envelope (`raw['draft']`).
+    payload = raw['draft'] if isinstance(raw.get('draft'), dict) else raw
+    try:
+        return GraphDraft.model_validate(payload)
+    except Exception:
+        return None
+
+
 def _read_unit_drafts(construction_dir: Path) -> list[GraphDraft]:
+    """Read candidate/published GraphDrafts from a branch's GraphWorkspace manifest.
+
+    Supports both ``construction_target='structure'`` (``structure_publications`` /
+    ``structure_checks``) and standard draft/publication layouts (``publications`` /
+    ``drafts[id]['current']`` wrapping ``DraftRecord``).
+    """
     manifest_path = construction_dir / 'manifest.yaml'
     if not manifest_path.is_file():
         return []
     manifest = read_internal_yaml(manifest_path)
     if not isinstance(manifest, dict):
         return []
+
     drafts: list[GraphDraft] = []
-    # Prefer published structure snapshots when present, else latest validated/candidate drafts
-    for entry in (manifest.get('drafts') or {}).values():
-        if not isinstance(entry, dict):
-            continue
-        rel = entry.get('path')
-        if not isinstance(rel, str) or not rel:
-            continue
-        path = (construction_dir / rel).resolve()
-        if not path.is_relative_to(construction_dir.resolve()) or not path.is_file():
-            continue
-        try:
-            raw = read_internal_yaml(path)
-            drafts.append(GraphDraft.model_validate(raw))
-        except Exception:
-            continue
+    seen_ids: set[str] = set()
+
+    def add_draft(draft: GraphDraft | None) -> None:
+        if draft is not None and draft.draft_id not in seen_ids:
+            seen_ids.add(draft.draft_id)
+            drafts.append(draft)
+
+    # Priority 1: officially published structures (construction_target='structure')
+    for pub in (manifest.get('structure_publications') or {}).values():
+        if isinstance(pub, dict):
+            add_draft(_load_draft_from_rel(construction_dir, pub.get('path')))
+
+    # Priority 2: officially published instance drafts
+    drafts_index = manifest.get('drafts') or {}
+    for did in (manifest.get('publications') or {}).keys():
+        entry = drafts_index.get(did)
+        if isinstance(entry, dict):
+            add_draft(_load_draft_from_rel(construction_dir, entry.get('current') or entry.get('path')))
+
+    # Priority 3: passed structure checks (if agent validated before stopping)
+    if not drafts:
+        for entry in (manifest.get('structure_checks') or {}).values():
+            current = entry.get('current') if isinstance(entry, dict) else None
+            if not isinstance(current, dict):
+                continue
+            rel = current.get('path')
+            if not isinstance(rel, str) or not rel:
+                continue
+            root = construction_dir.resolve()
+            path = (root / rel).resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                continue
+            try:
+                raw = read_internal_yaml(path)
+            except Exception:
+                continue
+            if isinstance(raw, dict) and raw.get('passed') and isinstance(raw.get('draft'), dict):
+                try:
+                    add_draft(GraphDraft.model_validate(raw['draft']))
+                except Exception:
+                    continue
+
+    # Priority 4: latest saved candidate drafts (handles completed_with_gaps branches)
+    if not drafts:
+        for entry in drafts_index.values():
+            if isinstance(entry, dict):
+                add_draft(_load_draft_from_rel(construction_dir, entry.get('current') or entry.get('path')))
+
     return drafts
 
 
@@ -97,11 +158,23 @@ def _open_readonly_sources(
             config,
             metadata_only=False,
             source_credentials=source_credentials or None,
+            isolate_database_failures=True,
         )
+        adapters_by_id: dict[str, Any] = {}
+        tables = []
         for adapter in opened:
             stack.callback(adapter.close)
-        tables = [t for adapter in opened for t in adapter.describe()]
-        return stack, {a.source_id: a for a in opened}, tables
+            try:
+                described = list(adapter.describe())
+            except Exception:
+                continue
+            tables.extend(described)
+            for t in described:
+                adapters_by_id[t.source_id] = adapter
+            sid = getattr(adapter, 'source_id', None)
+            if sid:
+                adapters_by_id.setdefault(str(sid), adapter)
+        return stack, adapters_by_id, tables
     except Exception:
         stack.close()
         return ExitStack(), {}, []
@@ -177,10 +250,12 @@ def capture_branch_ontology_contributor(
         dossier = build_branch_dossier(unit_id, spec, adapters=adapters, tables=tables)
     save_branch_dossier(out, spec, dossier)
 
+    from auto_data_graph.construction.workflow import _read_workspace_evidence_map
+
     envelope_graph = graph if graph is not None else {
         'format_version': 1,
         'target': 'graph',
-        'status': 'validated',
+        'status': 'published',
         'semantic_origin': 'agent_authored',
         'access_fingerprint': access_fingerprint(unit_config),
         'purpose': spec.purpose,
@@ -196,7 +271,7 @@ def capture_branch_ontology_contributor(
         'graph': envelope_graph,
         'branch_ontology': spec.model_dump(mode='json', by_alias=True),
         'branch_dossier': dossier,
-        'evidence_records': {},
+        'evidence_records': _read_workspace_evidence_map(construction_dir),
     }
 
 
