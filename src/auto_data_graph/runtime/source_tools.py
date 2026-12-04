@@ -23,12 +23,13 @@ from auto_data_graph.documents.windows import bounded_document_window, document_
 from auto_data_graph.errors import BudgetExceeded, AutoDataGraphError
 from auto_data_graph.query import QueryCompiler
 from auto_data_graph.query.compiler import ident, render_select
+from auto_data_graph.query.guard import assert_readonly_sql, is_write_or_mutation_sql
 from auto_data_graph.sources.base import aggregate_count
 from .budget import BudgetAllocator, Cost
-from .goal import column_is_excluded, source_in_goal
+from .goal import SENSITIVE_COLUMN_RE, column_is_excluded, source_in_goal
 
 
-_SENSITIVE = re.compile(r"password|secret|token|private|phone|email|identity_card|id_card|身份证|手机号|密码|密钥", re.I)
+_SENSITIVE = SENSITIVE_COLUMN_RE
 _SAFE_ERRORS = frozenset({
     "unsafe_sql", "wildcard_projection_forbidden", "unbounded_join_forbidden",
     "invalid_join_alias", "unbound_join_alias", "unsupported_join_shape",
@@ -207,7 +208,7 @@ class ToolExecutor:
                        "source_normalizers": {"type": "object", "additionalProperties": {"type": "array", "items": _STRING}},
                        "target_normalizers": {"type": "object", "additionalProperties": {"type": "array", "items": _STRING}}},
                       ("source_table", "source_columns", "target_table", "target_columns")),
-            _function("execute_readonly_sql", f"Execute a single guarded SELECT/CTE in the {self.compiler.dialect} dialect over authorized objects on this source. Copy the quoted sql_table and column sql_identifier from get_metadata; tool_table_id and opaque column.id are not SQL identifiers. Name columns explicitly and use named :parameters for values. No arbitrary functions, writes, cross joins or OFFSET. In HAVING repeat the aggregate expression or use an outer SELECT instead of a projection alias. To count distinct tuples use SELECT COUNT(*) FROM (SELECT DISTINCT col1,col2 FROM table) AS tuples; SQLite does not support COUNT(DISTINCT col1,col2) or COUNT(DISTINCT (col1,col2)). Cross-source comparisons use check_reference, not federated SQL. Rows are ephemeral and bounded; LIMIT does not bound scan cost. Tool results cannot authorize graph publication.",
+            _function("execute_readonly_sql", f"Execute a single guarded read-only SELECT/CTE in the {self.compiler.dialect} dialect over authorized objects on this source. Copy the quoted sql_table and column sql_identifier from get_metadata; tool_table_id and opaque column.id are not SQL identifiers. Name columns explicitly and use named :parameters for values. Strictly read-only: INSERT, UPDATE, DELETE, MERGE, REPLACE, DROP, ALTER, CREATE, TRUNCATE, and all database write/DDL/DCL/TCL operations are unconditionally forbidden. No arbitrary functions, optimizer hints, cross joins or OFFSET. In HAVING repeat the aggregate expression or use an outer SELECT instead of a projection alias. To count distinct tuples use SELECT COUNT(*) FROM (SELECT DISTINCT col1,col2 FROM table) AS tuples; SQLite does not support COUNT(DISTINCT col1,col2) or COUNT(DISTINCT (col1,col2)). Cross-source comparisons use check_reference, not federated SQL. Rows are ephemeral and bounded; LIMIT does not bound scan cost. Tool results cannot authorize graph publication.",
                       {"sql": {"type": "string", "minLength": 1, "maxLength": 20000},
                        "parameters": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean", "null"]}},
                        "max_rows": {"type": "integer", "minimum": 1, "maximum": self._max_rows}}, ("sql",)),
@@ -261,7 +262,15 @@ class ToolExecutor:
             detail = safe_database_diagnostic(error)
             if detail:
                 result.update(database=detail, retryable=error.retryable is True)
-            if operator == "execute_readonly_sql" and code in {"unauthorized_object", "unauthorized_column", "ambiguous_column"}:
+            if operator == "execute_readonly_sql" and code == "unsafe_sql" and isinstance(arguments, dict) and is_write_or_mutation_sql(arguments.get("sql", ""), self.compiler.dialect):
+                result["readonly_violation"] = True
+                result["guidance"] = (
+                    "Database write, mutation, DDL, DCL, TCL, and locking statements "
+                    "(INSERT, UPDATE, DELETE, MERGE, DROP, ALTER, CREATE, TRUNCATE, etc.) "
+                    "are strictly forbidden. Issue only a single read-only SELECT/CTE query "
+                    "over authorized tables and columns."
+                )
+            elif operator == "execute_readonly_sql" and code in {"unauthorized_object", "unauthorized_column", "ambiguous_column"}:
                 result["guidance"] = (
                     "Read get_metadata for the authorized sql_table and each column's sql_identifier. "
                     "Use those quoted names in SQL, not tool_table_id, source IDs or opaque column IDs. "
@@ -480,13 +489,11 @@ class ToolExecutor:
         if type(cap) is not int or not 1 <= cap <= self._max_rows:
             raise AutoDataGraphError("invalid_result_limit")
         self.compiler.guard.validate(sql, parameters)
-        tree = sqlglot.parse_one(sql, read=self.compiler.dialect)
-        if list(tree.find_all(exp.Parameter)):
-            raise AutoDataGraphError("unsafe_sql")
+        tree = assert_readonly_sql(sql, self.compiler.dialect, parameters=parameters, check_parameters=True)
         requested_limit = None
         if limit := tree.args.get("limit"):
             expression = limit.expression
-            if isinstance(expression, exp.Literal) and not expression.is_string:
+            if isinstance(expression, exp.Literal) and expression.is_int:
                 requested_limit = int(expression.this)
             elif isinstance(expression, exp.Placeholder):
                 requested_limit = parameters.get(expression.name)

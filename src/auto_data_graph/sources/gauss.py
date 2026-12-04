@@ -57,6 +57,9 @@ class GaussSource(SourceAdapter):
             raise AutoDataGraphError("duplicate_authorized_table")
         if allowed_columns is not None and set(allowed_columns) - set(allowed_tables):
             raise AutoDataGraphError("unauthorized_column_scope")
+        from auto_data_graph.query.guard import is_forbidden_system_schema
+        if any(is_forbidden_system_schema(t.split(".")[0], "postgres") for t in allowed_tables):
+            raise AutoDataGraphError("system_catalog_forbidden")
         self.source_id = source_id; self.allowed_tables = tuple(allowed_tables)
         self._observation_source_digest = digest('gauss', dsn)
         self.metadata_only = metadata_only

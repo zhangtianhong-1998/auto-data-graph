@@ -66,6 +66,8 @@ class RuntimeMCPService:
                 'graph_version': ont.materialized_graph_version if ont else None,
                 'access_scopes': list(config.scopes),
                 'sql_execution_enabled': self.allow_sql_execution,
+                'readonly_only': True,
+                'writes_forbidden': True,
                 'sources': [
                     {
                         'source_id': s.id,
@@ -313,7 +315,7 @@ def create_runtime_mcp_server(service: RuntimeMCPService) -> FastMCP:
         sql: str,
         parameters: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Validate external SQL read-only safety, authorized tables/columns, and dialect via SQLGuard without querying DB."""
+        """Validate strictly read-only SELECT SQL (blocks INSERT/UPDATE/DELETE/DDL/hints/unauthorized objects) via SQLGuard without querying DB."""
         return await anyio.to_thread.run_sync(
             partial(service.validate_sql, source_id, sql, parameters=parameters)
         )
@@ -325,7 +327,7 @@ def create_runtime_mcp_server(service: RuntimeMCPService) -> FastMCP:
         parameters: dict[str, Any] | None = None,
         max_rows: int = 100,
     ) -> dict[str, Any]:
-        """Execute a read-only SQL query internally under SQLGuard protection and bounded row limits (no credential exposure)."""
+        """Execute a strictly read-only SELECT SQL query internally under SQLGuard + read-only transaction guardrails (writes/INSERT/UPDATE/DELETE/DDL forbidden; zero credential exposure)."""
         return await anyio.to_thread.run_sync(
             partial(service.execute_readonly_sql, source_id, sql, parameters=parameters, max_rows=max_rows)
         )

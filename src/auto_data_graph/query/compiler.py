@@ -10,7 +10,7 @@ from sqlglot.dialects.sqlite import SQLite
 from sqlglot.dialects.postgres import Postgres
 from auto_data_graph.contracts import TableSpec
 from auto_data_graph.errors import AutoDataGraphError
-from .guard import SQLGuard, ValidatedQuery
+from .guard import SQLGuard, ValidatedQuery, assert_readonly_sql
 
 def ident(value: str, dialect: str = "postgres") -> str:
     quote = "`" if dialect == "mysql" else '"'
@@ -23,9 +23,10 @@ def render_select(tree: exp.Expression, dialect: str) -> str:
     SQLGlot disables ordinary derived-table column aliases for SQLite, but its
     generic TableAlias renderer also strips supported WITH name(columns) lists.
     Preserve that specific syntax when narrowing a model query's result limit.
+    Comments are always stripped from rendered SQL.
     """
     if dialect != "sqlite":
-        return tree.sql(dialect=dialect)
+        return tree.sql(dialect=dialect, comments=False)
 
     class CTEColumnsGenerator(SQLite.Generator):
         def tablealias_sql(self, expression):
@@ -35,7 +36,7 @@ def render_select(tree: exp.Expression, dialect: str) -> str:
                 return f"{alias}({columns})" if columns else alias
             return super().tablealias_sql(expression)
 
-    return CTEColumnsGenerator(dialect="sqlite").generate(tree)
+    return CTEColumnsGenerator(dialect="sqlite", comments=False).generate(tree)
 
 
 def _driver_sql(query: ValidatedQuery, dialect: str) -> str:
@@ -43,8 +44,10 @@ def _driver_sql(query: ValidatedQuery, dialect: str) -> str:
 
     MySQL's SQLGlot generator retains ``:name``. Converting an entire SQL string
     with a regex would mistake identifiers or literals for bind parameters.
-    This generator changes only placeholder AST nodes and escapes percent signs
-    in data-bearing SQL tokens for PyMySQL's pyformat protocol.
+    This generator changes only placeholder AST nodes, quotes all identifiers
+    consistently with dialect folding rules (eliminating PostgreSQL/GaussDB
+    unquoted case-folding drift), strips comments, and escapes percent signs
+    in data-bearing SQL tokens for DB-API pyformat protocols.
     """
     base = MySQL.Generator if dialect == "mysql" else Postgres.Generator
 
@@ -56,14 +59,20 @@ def _driver_sql(query: ValidatedQuery, dialect: str) -> str:
             return "%(" + name + ")s"
 
         def identifier_sql(self, expression):
+            if dialect == "postgres" and not expression.quoted:
+                expression = exp.Identifier(this=expression.name.lower(), quoted=True)
             return super().identifier_sql(expression).replace("%", "%%")
 
         def literal_sql(self, expression):
             return super().literal_sql(expression).replace("%", "%%")
 
     try:
-        tree = sqlglot.parse_one(query.sql, read=dialect)
-        return DriverGenerator(dialect=dialect, identify=dialect == "mysql", comments=False).generate(tree)
+        tree = assert_readonly_sql(query.sql, dialect, parameters=query.parameters, check_parameters=True)
+        rendered = DriverGenerator(dialect=dialect, identify=True, comments=False).generate(tree)
+        lead = rendered.lstrip()
+        if not lead or not lead.upper().startswith(("SELECT", "WITH", "(")):
+            raise AutoDataGraphError("unsafe_sql")
+        return rendered
     except AutoDataGraphError:
         raise
     except Exception:
@@ -114,7 +123,7 @@ class QueryCompiler:
         if self.dialect == "mysql":
             # Quote compiler-owned aliases such as ROWS, a MySQL keyword. Parse
             # only after the strict guard has ruled out command fallbacks.
-            sql = sqlglot.parse_one(query.sql, read="mysql").sql(dialect="mysql", identify=True)
+            sql = sqlglot.parse_one(query.sql, read="mysql").sql(dialect="mysql", identify=True, comments=False)
             return self.guard.validate(sql, params, operator=op, result_columns=query.result_columns)
         return query
 

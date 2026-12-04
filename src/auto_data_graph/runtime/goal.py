@@ -1,10 +1,21 @@
 """Shared goal interpretation. Intent narrows discovery, never source authorization."""
 from __future__ import annotations
 
+import re
 import unicodedata
 
 from auto_data_graph.contracts import ExtractionGoal, SourceRef, TableSpec, canonical
 from auto_data_graph.errors import AutoDataGraphError
+
+SENSITIVE_COLUMN_RE = re.compile(
+    r"password|secret|token|private|phone|email|identity_card|id_card|身份证|手机号|密码|密钥",
+    re.I,
+)
+
+
+def column_is_sensitive(name: str) -> bool:
+    """Return True when a column name matches default high-sensitivity patterns."""
+    return isinstance(name, str) and bool(SENSITIVE_COLUMN_RE.search(name))
 
 
 def _source_parts(table: TableSpec | SourceRef) -> tuple[str, str, str]:

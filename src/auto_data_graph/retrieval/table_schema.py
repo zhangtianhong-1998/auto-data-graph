@@ -5,7 +5,7 @@ from typing import Any, Sequence
 
 from auto_data_graph.ontology.materialize import ensure_project_ontology
 from auto_data_graph.ontology.store import OntologyStore, ontology_db_path
-from auto_data_graph.runtime.goal import column_is_excluded
+from auto_data_graph.runtime.goal import column_is_excluded, column_is_sensitive, source_in_goal
 from auto_data_graph.contracts import ColumnSpec, TableSpec
 
 
@@ -120,19 +120,23 @@ def get_table_schema(
         dialect = _source_dialect(src_kind)
         fact_allowed = (src_cfg.allow_fact_data is not False) if src_cfg else False
 
-        # Filter out goal-excluded columns defensively
+        # Filter out goal-excluded tables/columns and default sensitive columns defensively
         tspec = TableSpec(
             source_id=sid,
             schema=sch,
             name=tname,
             columns=[ColumnSpec(name=c['name']) for c in (tbl.get('columns') or []) if isinstance(c, dict) and c.get('name')],
         )
+        if config.goal and not source_in_goal(config.goal, tspec):
+            continue
         col_bindings = reverse_bindings.get((sid, sch, tname), {})
         columns_out: list[dict[str, Any]] = []
         primary_keys: list[str] = []
         for col in tbl.get('columns') or []:
             cname = col.get('name')
             if not cname:
+                continue
+            if column_is_sensitive(cname):
                 continue
             if config.goal and column_is_excluded(config.goal, tspec, cname):
                 continue

@@ -52,6 +52,15 @@ class MemorySource(SourceAdapter):
                     self._db.execute(f"INSERT INTO {name} VALUES ({', '.join('?' for _ in row)})", row)
             self._db.commit()
             self._db.execute("PRAGMA query_only=ON")
+            readonly_flag = self._db.execute("PRAGMA query_only").fetchone()
+            if not readonly_flag or readonly_flag[0] != 1:
+                raise AutoDataGraphError("read_only_transaction_unverified")
+            # Bound SQLite C-engine allocations so string concatenation or deep
+            # expressions cannot exhaust host memory even inside a read-only query.
+            self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, min(4 * 1024 * 1024, max(65536, max_memory_bytes)))
+            self._db.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 256 * 1024)
+            self._db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 128)
+            self._db.setlimit(sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 64)
             self._db.set_authorizer(self._authorize)
         except Exception as e:
             self._db.close()
